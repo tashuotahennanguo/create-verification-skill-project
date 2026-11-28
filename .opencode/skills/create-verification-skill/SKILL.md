@@ -16,7 +16,7 @@ metadata:
 
 ## 语言与输出规范（强制）
 
-- **全中文生成物**：生成的 `.opencode/skills/verify-<app>/SKILL.md`、`features/README.md`、`features/<feature>.md`、辅助脚本中的帮助说明/错误提示，以及每次运行产出的验收报告（`.verify-evidence/<run-id>/REPORT.md`）**必须全部使用中文撰写**。
+- **全中文生成物**：生成的 `.opencode/skills/verify-<app>/SKILL.md`、`REGISTRY.md`、`features/README.md`、`features/<feature>.md`、辅助脚本中的帮助说明/错误提示，以及每次运行产出的验收报告（`.verify-evidence/<run-id>/REPORT.md`）**必须全部使用中文撰写**。
 - **保留必要技术标识**：仅 YAML 键名（如 `name`、`description`、`compatibility`）、Skill 名称（`verify-<app>`）、命令行参数、文件路径、API 路径、HTTP 方法、状态码、JSON 字段名、SQL 与代码标识符保留英文原文。
 
 > **Java / Spring Boot 仓库必读**：如果当前仓库包含 Maven（`pom.xml`）、Gradle（`build.gradle` / `build.gradle.kts`）或 Spring Boot 相关依赖，**必须在开始第 1 步前先阅读 [`references/spring-boot-checklist.md`](references/spring-boot-checklist.md)**，严格落实其中的启动、隔离、多账号/多组织鉴权、体检、证据、报告与安全清理规则。
@@ -69,7 +69,7 @@ compatibility: opencode
   - 验证真实副作用（数据库已提交行记录、读回查询 API 响应、文件落盘、MQ/事件消费记录，以及应用日志无预期外 `ERROR` 堆栈）；
   - 仅在生产架构本身已做隔离的外部第三方边界上允许使用 Mock/Stub，且必须在报告中如实披露；
   - 若使用 dry-run 或测试模式，必须通过实际观测（文件、数据库、网络）确认其跳过了什么，不能轻信开关名称；
-  - **强制生成人类可读中文验收报告**：每次验证结束（且在清理完成后），必须在 `.verify-evidence/<run-id>/REPORT.md` 生成一份面向人类阅读的中文 Markdown 验收报告，严格参照 [`references/report-template.md`](references/report-template.md) 的 5 段式结构（总体结论、基本信息与隔离环境表、启动与体检结果表、功能与用例明细表、清理收尾状态及说明/风险提示），并附所有原始证据的相对路径链接。生成 `.opencode/skills/verify-<app>/` 时，必须把 `references/report-template.md` 一并复制到 `.opencode/skills/verify-<app>/references/report-template.md`，确保后续每次单独运行 `verify-<app>` 都能稳定产出同格式报告。
+  - **强制生成人类可读中文验收报告与模块总览台账**：每次验证结束（且在清理完成后），必须在 `.verify-evidence/<run-id>/REPORT.md` 生成一份面向人类阅读的中文 Markdown 验收报告，严格参照 [`references/report-template.md`](references/report-template.md) 的 5 段式结构（总体结论、基本信息与隔离环境表、启动与体检结果表、功能与用例明细表、清理收尾状态及说明/风险提示），并附所有原始证据的相对路径链接；同时必须参照 [`references/registry-template.md`](references/registry-template.md) 更新入 Git 共享的按模块划分总览台账 `.opencode/skills/verify-<app>/REGISTRY.md`（更新对应流程的最新实测状态/时间/Commit/Run ID，并在历史执行记录表顶部追加本次运行）。生成 `.opencode/skills/verify-<app>/` 时，必须把 `references/report-template.md` 和 `references/registry-template.md` 一并复制到 `.opencode/skills/verify-<app>/references/` 下，确保后续每次单独运行都能稳定产出同格式报告并维护统一台账。
 - **清理（Cleanup）**：如何停止本次启动的实例并清理临时状态。**严禁按泛化进程名强杀进程**（例如严禁 `pkill java` 或 `taskkill /IM java.exe`），只允许按本次记录的精确 PID 与唯一 Compose 项目名回收资源。清理只删除运行时进程与临时脏数据，**绝不能删除证据目录**：原始证据与 `REPORT.md` 在清理后必须完整保留在磁盘上。
 - **辅助脚本（Helpers）**：放在 `.opencode/skills/verify-<app>/scripts/` 下的任何辅助脚本都必须可直接执行（或跨平台干净调用），并在 `SKILL.md` 中完整写明调用方式、参数说明、JSON 输出与退出码约定，同时让脚本的帮助信息与错误提示使用中文。需要下一个 Agent 反向猜源码才能用的脚本不算辅助脚本。
 
@@ -103,8 +103,8 @@ compatibility: opencode
 3. 端到端真实驱动 **至少 1 个**已映射的核心功能（若用户指定了某个账号/组织或某组接口，优先驱动该目标）；
 4. 采集 **原始证据**；
 5. 执行 **清理（Cleanup）**；
-6. 严格按 `references/report-template.md` 汇总本次全链路真实证据（包含 `cleanup.json` 的清理结果），生成面向人类阅读的中文验收报告 `.verify-evidence/<run-id>/REPORT.md`；
-7. 复核清理后：原始证据与 `REPORT.md` 均完整保留在磁盘上、报告内所有相对链接有效，且没有任何验证进程、端口或容器残留。
+6. 严格按 `references/report-template.md` 汇总本次全链路真实证据（包含 `cleanup.json` 的清理结果），生成面向人类阅读的中文验收报告 `.verify-evidence/<run-id>/REPORT.md`，并按 `references/registry-template.md` 初始化 `.opencode/skills/verify-<app>/REGISTRY.md`（按模块列出全部已建配方、标注本次实测通过项与待实测项，并记录本次历史运行）；
+7. 复核清理后：原始证据、`REPORT.md` 与 `REGISTRY.md` 均完整保留在磁盘上、报告内所有相对链接有效，且没有任何验证进程、端口或容器残留。
 
 若任意一步失败，必须修复生成的 Skill（**每次失败后都要执行清理，防止端口和进程泄漏**）并重新验证。**从未真正端到端跑通的验证 Skill 只是草稿，不能交付。**
 

@@ -191,7 +191,7 @@ Additional rules:
 - Mocks are not allowed inside this demo. The only external boundary is the simulated payment transition (no real payment gateway).
 - If a journey is unreachable, report the exact command and unmet precondition (for example, `RocketMQ is not installed; launched with --no-mq`) in `Gotchas` and in the run summary. Never claim it was verified through another endpoint or a unit test.
 - If you use `--no-mq`, the order-events feature is **skipped**, not verified; the API still returns `201` for orders.
-- **每次运行必须生成中文验收报告（`REPORT.md`）**：完成 `cleanup` 后，必须严格参照 [`references/report-template.md`](references/report-template.md) 的 5 段式结构，依据本次真实落盘的 `launch.json`、`doctor.json`、各接口请求/响应 JSON、只读 DB 输出、MQ 事件、日志切片及 `cleanup.json`，生成面向人类阅读的中文验收报告 `.verify-evidence/<run_id>/REPORT.md`，并确认报告内所有原始证据相对链接均有效且保留在磁盘上。
+- **每次运行必须生成中文验收报告（`REPORT.md`）并同步更新模块总览台账（`REGISTRY.md`）**：完成 `cleanup` 后，必须严格参照 [`references/report-template.md`](references/report-template.md) 生成 `.verify-evidence/<run_id>/REPORT.md`，并参照 [`references/registry-template.md`](references/registry-template.md) 同步更新本目录下的 [`REGISTRY.md`](REGISTRY.md)（刷新对应模块的最新实测状态/时间/Commit/Run ID，并在历史执行记录表顶部追加本次运行）。
 
 ---
 

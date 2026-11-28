@@ -65,7 +65,7 @@
 - **读回接口确认（Read-Back）**：所有新增/修改/删除类接口，必须紧跟一次对外只读 `GET`（或列表/详情查询）确认状态已真实持久化；
 - **底层副作用核对**：对涉及的数据库行记录、Redis 键、MQ 消费/审计记录或生成文件执行只读核对并保存输出；
 - **日志洁净度检查**：截取本次功能执行时间窗口内的 `.verify/app.log`，确认无预期外 `ERROR` 或未捕获异常堆栈；
-- **面向人类的中文验收报告（必选）**：每次运行在完成清理后，必须严格参照 [`report-template.md`](report-template.md) 生成 `.verify-evidence/<run_id>/REPORT.md`，用 5 段式表格与要点清晰呈现：总体结论、基本信息与隔离环境一览、启动与体检结果、功能与用例明细表（含 DB/MQ/日志核对及原始证据相对链接）、清理收尾状态以及环境差异/风险提示，确保开发者不用翻原始 JSON 就能一眼看懂本次测了什么、结果如何。生成 `verify-<app>` 时须将该模板同步复制到 `.opencode/skills/verify-<app>/references/report-template.md`。
+- **面向人类的中文验收报告与模块总览台账（必选）**：每次运行在完成清理后，必须严格参照 [`report-template.md`](report-template.md) 生成 `.verify-evidence/<run_id>/REPORT.md`，用 5 段式表格与要点清晰呈现：总体结论、基本信息与隔离环境一览、启动与体检结果、功能与用例明细表（含 DB/MQ/日志核对及原始证据相对链接）、清理收尾状态以及环境差异/风险提示；同时参照 [`registry-template.md`](registry-template.md) 更新 `.opencode/skills/verify-<app>/REGISTRY.md`（按模块汇总全部已建流程、最新实测状态、一键重跑口令与历史运行流水）。生成 `verify-<app>` 时须将 `report-template.md` 与 `registry-template.md` 一并复制到 `.opencode/skills/verify-<app>/references/`。
 
 ## 7. JVM 安全清理规范（Cleanup）
 

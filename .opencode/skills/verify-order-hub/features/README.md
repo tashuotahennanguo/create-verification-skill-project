@@ -73,6 +73,7 @@ Keep internal implementation details (Java class names, Service/Mapper methods) 
 - [Create an order](./create-order.md) — authenticated order creation, RPC risk/coupon, stock deduction, idempotency, validation rejections, and persistence proof.
 - [Query orders](./query-orders.md) — paginated listing, status filtering, empty state, pagination validation, cross-user isolation, and not-found behavior.
 - [Order lifecycle](./order-lifecycle.md) — pay and cancel transitions, stock restore, coupon release, invalid transitions, and event emission.
+- [取消订单时拦截 VIP_LOCKED 备注](./order-cancel-vip-locked.md) — 备注包含 `VIP_LOCKED` 时取消返回 409 `INVALID_ORDER_STATUS`，且无状态、库存、优惠券或事件副作用。
 - [Product inventory](./product-inventory.md) — product list/detail/create, duplicate rejection, stock adjustment, and validation.
 - [Order event audit](./order-events.md) — RocketMQ `ORDER_CREATED`/`ORDER_PAID`/`ORDER_CANCELLED` rows and user-scoped event queries.
 

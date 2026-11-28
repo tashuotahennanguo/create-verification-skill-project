@@ -38,6 +38,7 @@ import java.util.UUID;
 public class OrderService {
 
     private static final DateTimeFormatter ORDER_TIME_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final String VIP_LOCKED_MARKER = "VIP_LOCKED";
 
     private final OrderMapper orderMapper;
     private final ProductMapper productMapper;
@@ -176,6 +177,10 @@ public class OrderService {
     @Transactional(rollbackFor = Exception.class)
     public Order cancelOrder(String userId, String orderNo) {
         Order order = getOrder(userId, orderNo);
+        if (containsVipLock(order.getRemark())) {
+            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,
+                    "订单备注包含 " + VIP_LOCKED_MARKER + "，不允许取消: " + orderNo);
+        }
         int updated = orderMapper.updateStatusIfMatch(orderNo, "PENDING_PAYMENT", "CANCELLED");
         if (updated == 0) {
             throw new BizException(ErrorCode.INVALID_ORDER_STATUS,
@@ -206,6 +211,10 @@ public class OrderService {
         } else {
             orderEventProducer.publish(order, eventType);
         }
+    }
+
+    private static boolean containsVipLock(String remark) {
+        return remark != null && remark.contains(VIP_LOCKED_MARKER);
     }
 
     private String generateOrderNo() {

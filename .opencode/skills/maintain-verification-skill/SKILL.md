@@ -22,7 +22,7 @@ metadata:
 
 ## 编辑边界与语言要求
 
-- **仅允许编辑验证 Skill 自身目录**（`.opencode/skills/verify-<app>/SKILL.md`、`features/` 与 `scripts/`），且所有新增或修正内容必须保持**全中文风格**（仅保留技术标识为英文）。
+- **仅允许编辑验证 Skill 自身目录**（`.opencode/skills/verify-<app>/SKILL.md`、`REGISTRY.md`、`features/` 与 `scripts/`），且所有新增或修正内容必须保持**全中文风格**（仅保留技术标识为英文）。
 - **严禁在维护运行中修改任何业务代码**：如果某条已映射行为在实际应用中失效，要么属于文档漂移（修正功能地图），要么属于真实业务回归（清晰附证据上报，绝不通过弱化验证地图来掩盖缺陷）。
 
 ## 维护流程
@@ -53,7 +53,7 @@ metadata:
    - 应用真实存在 Bug 或行为异常 → **业务回归**（保留完整复现证据向用户汇报，不改业务代码、不弱化功能地图）。
 
 6. **交付验收报告或止损**：
-   - 确保在清理完成后严格参照目标 Skill 目录下的 `references/report-template.md`（若缺失则按标准 5 段式结构：总体结论、基本信息与隔离环境、启动与体检结果、功能与用例明细表、清理状态及说明/风险提示）生成并保留本次面向人类阅读的中文验收报告 `.verify-evidence/<run-id>/REPORT.md`，并确认报告内所有原始证据相对链接有效；
+   - 确保在清理完成后严格参照目标 Skill 目录下的 `references/report-template.md`（若缺失则按标准 5 段式结构）生成并保留本次面向人类阅读的中文验收报告 `.verify-evidence/<run-id>/REPORT.md`，并同步刷新 `.opencode/skills/verify-<app>/REGISTRY.md` 中各模块的最新实测状态与历史执行记录（如结论为 `clean` 且未修改配方文件，可按用户偏好决定是否仅记录实测状态到 `REGISTRY.md`），确认报告与台账内所有相对链接有效；
    - 若结论为 `changed`：重新通读所有在 `.opencode/skills/verify-<app>/` 下修改过的文件，汇总已确认的漂移、覆盖范围与回归项；
    - 若结论为 `clean` 或 `blocked`：保持工作区干净，如实汇报覆盖情况与具体阻塞点。
 
