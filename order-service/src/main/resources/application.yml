@@ -1,0 +1,76 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: order-service
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:order_hub}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+  config:
+    import:
+      - optional:nacos:${spring.application.name}.yml
+  cloud:
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+      username: ${NACOS_USERNAME:nacos}
+      password: ${NACOS_PASSWORD:nacos}
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:}
+        group: ${NACOS_GROUP:DEFAULT_GROUP}
+        register-enabled: ${NACOS_REGISTER_ENABLED:true}
+      config:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:}
+        group: ${NACOS_GROUP:DEFAULT_GROUP}
+        file-extension: yml
+        import-check:
+          enabled: false
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+rocketmq:
+  name-server: ${ROCKETMQ_NAME_SERVER:192.168.80.130:9876}
+  producer:
+    group: ${ROCKETMQ_PRODUCER_GROUP:order-service-producer-group}
+    send-message-timeout: 3000
+
+order-hub:
+  rpc:
+    # 留空时由 OpenFeign + Nacos 服务发现自动定位 pricing-risk-service；verify 模式下可直连隔离实例
+    pricing-risk-url: ${PRICING_RISK_RPC_URL:}
+  mq:
+    enabled: ${ORDER_HUB_MQ_ENABLED:true}
+    order-event-topic: ${ORDER_HUB_MQ_TOPIC:order-events-topic}
+    consumer-group: ${ORDER_HUB_MQ_CONSUMER_GROUP:order-service-event-consumer-group}
+  rules:
+    max-quantity-per-order: 20
+    auto-cancel-minutes: 30
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: order-service
+    version: 1.0.0-SNAPSHOT
+    description: Core Order & Inventory Service (MyBatis-Plus + Nacos + RocketMQ + OpenFeign RPC)
+
+logging:
+  level:
+    com.company.orderhub: INFO

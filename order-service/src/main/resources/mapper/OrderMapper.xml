@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.orderhub.mapper.OrderMapper">
+
+    <select id="selectByUserAndIdempotencyKey" resultType="com.company.orderhub.entity.Order">
+        SELECT id, order_no, idempotency_key, user_id, sku, product_name,
+               quantity, unit_price_cents, original_amount_cents, discount_amount_cents,
+               total_amount_cents, coupon_code, status, remark, created_at, updated_at
+        FROM t_order
+        WHERE user_id = #{userId}
+          AND idempotency_key = #{idempotencyKey}
+        LIMIT 1
+    </select>
+
+    <update id="updateStatusIfMatch">
+        UPDATE t_order
+        SET status = #{targetStatus}
+        WHERE order_no = #{orderNo}
+          AND status = #{expectedStatus}
+    </update>
+
+</mapper>

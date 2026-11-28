@@ -1,0 +1,9 @@
+# 验证隔离 Profile：独立端口 18082，且不向共享 Nacos 注册
+server:
+  port: ${SERVER_PORT:18082}
+
+spring:
+  cloud:
+    nacos:
+      discovery:
+        register-enabled: false

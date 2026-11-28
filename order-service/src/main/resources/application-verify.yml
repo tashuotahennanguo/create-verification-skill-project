@@ -1,0 +1,15 @@
+# 验证隔离 Profile：独立端口 18080，不向共享 Nacos 注册，并直连隔离的 pricing-risk-service(18082)
+server:
+  port: ${SERVER_PORT:18080}
+
+spring:
+  cloud:
+    nacos:
+      discovery:
+        register-enabled: false
+
+order-hub:
+  rpc:
+    pricing-risk-url: ${PRICING_RISK_RPC_URL:http://127.0.0.1:18082}
+  mq:
+    consumer-group: order-service-event-consumer-verify-group
