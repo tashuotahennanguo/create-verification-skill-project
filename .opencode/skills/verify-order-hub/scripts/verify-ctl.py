@@ -595,7 +595,7 @@ def mqadmin_create_topic(home: Path, java: str, state: dict, topic: str, cluster
 def build_jars(run_id: str) -> dict:
     build_log = evidence_dir(run_id) / "launch" / "build.log"
     build_log.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [mvn_command(), "-q", "-DskipTests", "package"]
+    cmd = [mvn_command(), "-q", "clean", "package", "-DskipTests"]
     print(f"[launch] building: {' '.join(cmd)}")
     started = time.time()
     proc = run(cmd, cwd=ROOT, timeout=900)
