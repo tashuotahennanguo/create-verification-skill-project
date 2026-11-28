@@ -1,6 +1,6 @@
 ---
 name: create-verification-skill
-description: "Generate a project-local verification skill (.opencode/skills/verify-<app>/) that launches and drives the real app the way a user does and captures proof artifacts — tailored for any language or framework, with built-in Java/Spring Boot recipes. Use when invoked via /create-verification-skill, asked to create a verification or control skill for a repo, or when a project lacks a scripted way to prove runtime API/UI/CLI/service behavior."
+description: "为当前代码仓库生成项目级中文验证 Skill（.opencode/skills/verify-<app>/），能够像真实用户或上游调用方一样启动并驱动真实应用、采集可核验的证据并产出面向人类阅读的中文验收报告 REPORT.md——适用于任意语言/框架，内置 Java / Spring Boot 专属实战规范。在执行 /create-verification-skill、要求为仓库创建验证或控制 Skill、或项目缺少可脚本化的运行时端到端验证手段时触发。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -8,82 +8,113 @@ metadata:
   category: verification
 ---
 
-# Create a verification skill
+# 创建项目级验证 Skill
 
-Every serious project needs a scripted way to drive the real app and prove behavior: launch it, exercise a feature the way a user or caller would, and capture verifiable evidence. This skill generates that as a project-local OpenCode skill (`.opencode/skills/verify-<app>/`) tailored to the current repository.
+任何严肃的工程项目都需要一套可脚本化的手段来驱动真实应用并自证运行时行为：拉起真实服务、以真实用户或调用方的方式触发核心功能、采集可核验的运行证据，并输出清晰的验收报告。本 Skill 负责为当前仓库生成一套项目级 OpenCode 验证技能（`.opencode/skills/verify-<app>/`）。
 
-Write the generated skill for the **next agent**, not for a human: it will be read cold, mid-task, by an agent that has never seen this codebase.
+生成的 Skill 面向**下一个接手任务的 Agent**（同时其验收报告面向**人类开发者阅读**）：下一个 Agent 可能从未见过这个仓库，在开发中途冷启动阅读该 Skill 即可直接照做。
 
-> **Java / Spring Boot repositories:** If the repo uses Maven (`pom.xml`), Gradle (`build.gradle` / `build.gradle.kts`), or Spring Boot, read [`references/spring-boot-checklist.md`](references/spring-boot-checklist.md) before starting Step 1 and apply its launch, isolation, doctor, evidence, and cleanup rules.
+## 语言与输出规范（强制）
 
-## 1. Interview the repo, not the user
+- **全中文生成物**：生成的 `.opencode/skills/verify-<app>/SKILL.md`、`features/README.md`、`features/<feature>.md`、辅助脚本中的帮助说明/错误提示，以及每次运行产出的验收报告（`.verify-evidence/<run-id>/REPORT.md`）**必须全部使用中文撰写**。
+- **保留必要技术标识**：仅 YAML 键名（如 `name`、`description`、`compatibility`）、Skill 名称（`verify-<app>`）、命令行参数、文件路径、API 路径、HTTP 方法、状态码、JSON 字段名、SQL 与代码标识符保留英文原文。
 
-Answer all five questions by inspecting the codebase first. Only ask the user what cannot be observed from code, config, or docs:
+> **Java / Spring Boot 仓库必读**：如果当前仓库包含 Maven（`pom.xml`）、Gradle（`build.gradle` / `build.gradle.kts`）或 Spring Boot 相关依赖，**必须在开始第 1 步前先阅读 [`references/spring-boot-checklist.md`](references/spring-boot-checklist.md)**，严格落实其中的启动、隔离、多账号/多组织鉴权、体检、证据、报告与安全清理规则。
 
-- **Surface:** What does a real user or upstream caller touch? REST/GraphQL/gRPC API, web UI, CLI/TUI, MQ consumer, scheduled job, or library? If multiple surfaces exist, pick the primary one and note the rest.
-- **Run:** How does the app start locally? Prefer the repo's documented command (`mvnw`/`gradlew`, `Makefile`, `docker-compose`, `package.json`, `README`). Identify profiles, ports, env vars, database migrations, seed data, and auth prerequisites.
-- **Drive:** How can an agent exercise it programmatically? Reuse existing harnesses first (RestAssured, Postman/Newman, Bruno, OpenAPI specs, Playwright/Cypress, curl/httpie scripts, CLI binaries). Only if none exist, design a minimal, repeatable recipe (HTTP via `curl` + `jq` or a small control script, browser/CDP for web, PTY/tmux for CLI).
-- **Observe:** What observable evidence proves behavior? HTTP request/response transcripts, read-back queries, DB row checks, Redis/MQ state, application logs, screenshots, or exit codes.
-- **Isolate:** Can a verification instance run safely without interfering with a developer's running app or shared dev/test environments (dedicated port, disposable DB/schema/Docker Compose project, isolated data dir)? If full isolation is impossible (e.g., shared Nacos/DB/downstream), document the exact boundary and refuse destructive or double-driven runs.
+---
 
-If the checkout does not build or start as-is, fix or report the exact blocker before generating; a verification skill written against a broken baseline teaches broken steps. When an irrelevant missing asset blocks startup (such as a sample config or empty directory), the generated skill may create it, clearly marked as verification scaffolding, and remove it during cleanup.
+## 1. 先调研仓库，再做精准确认
 
-## 2. Generate the project-local skill
+优先通过阅读代码、配置与文档回答以下五个核心问题，**不要把代码里能直接看到的问题丢给用户**：
 
-Write `.opencode/skills/verify-<app>/SKILL.md` with valid OpenCode YAML frontmatter:
+- **调用面（Surface）**：真实用户或上游调用方接触的是什么？REST / GraphQL / gRPC 接口、Web 界面、CLI/TUI、MQ 消费者、定时任务，还是库？若存在多个调用面，确定主调用面并记录其余部分。
+- **启动方式（Run）**：本地如何启动应用？优先复用仓库已有文档或脚本（`mvnw`/`gradlew`、`Makefile`、`docker-compose`、`package.json`、`README`）。查清 Profile、端口、环境变量、Nacos/配置中心接入方式、数据库迁移脚本、种子数据与认证前提。
+- **驱动方式（Drive）**：Agent 如何以编程方式驱动它？优先复用已有工具链（RestAssured、Postman/Newman、Bruno、OpenAPI 规范、Playwright/Cypress、curl/httpie 脚本、CLI 二进制）；仅当仓库没有现成工具时，设计一套最小、可重复执行的驱动配方（如 Python/Bash 控制脚本 + HTTP 请求、浏览器/CDP、PTY/tmux）。
+- **观测证据（Observe）**：哪些可观测结果能真正证明行为生效？HTTP 请求/响应原文（已脱敏）、读回查询响应、数据库行记录核对、Redis/MQ 状态、应用日志切片、截图或进程退出码。
+- **环境隔离（Isolate）**：验证实例能否安全运行而不干扰开发者本地正在跑的应用或共享开发/测试环境（独立端口、临时库/Schema/Docker Compose 项目、独立数据目录、禁用共享注册中心注册）？若无法完全隔离（如共享 Nacos/DB/下游），必须写明精确边界并禁止破坏性操作或误伤他人的并发调用。
+
+### 必做前置确认（调研后、生成配方与实测前）
+
+完成上述代码调研后，**在正式生成功能配方和执行实测前，主动向用户做一次简洁确认**（连同代码里确实查不到的环境密钥/配置一起问，控制在一轮内问清）：
+
+1. **指定账号与组织确认（必问）**：明确询问用户——本次是否需要单独测试**标准账密登录接口下的某个指定账号及某个指定组织**？（如果是，请确认测试账号别名、目标组织标识，以及登录/切换组织所需的本地凭据路径，如 gitignored 的 `.verify/identities.env`；严禁把真实密码写入 Git 提交文件。）
+2. **越权场景确认（按需附带）**：如系统存在多组织/多租户或角色权限边界，一并确认是否需要验证跨组织/跨账号水平越权或垂直越权，以及对比组织/样本数据的来源（双账号现造数据、只读查库锚定、或用户直接指定样本 ID）。
+3. **范围确认（如有疑问）**：若用户已通过 `$ARGUMENTS` 限定只测某个功能或某个 Controller，严格按用户指定范围生成，不要擅自铺开全项目。
+
+如果当前代码检出本身就无法编译或无法启动，必须先修复或明确汇报具体阻塞原因，再继续生成；绝不在损坏的基线上编写一套本身跑不通的验证 Skill。若因缺少无关紧要的占位资源（如示例配置或空目录）导致无法启动，可在生成 Skill 中临时创建、明确标注为“验证脚手架”，并在清理阶段删除。
+
+---
+
+## 2. 生成项目级验证 Skill（全中文）
+
+创建 `.opencode/skills/verify-<app>/SKILL.md`，使用合法的 OpenCode YAML frontmatter（`description` 必须为中文）：
 
 ```yaml
 ---
 name: verify-<app>
-description: "Verify <app> (<surface>) end-to-end against a running instance and capture proof artifacts. Use after code changes, bug fixes, or before opening a PR."
+description: "对 <app>（<调用面>）的真实运行实例执行端到端验证，采集原始证据并生成面向人类阅读的中文验收报告。适用于代码改动、缺陷修复或提交 PR 前的自证。"
 compatibility: opencode
 ---
 ```
 
-Ensure every section below is grounded in real commands, routes, ports, and paths from this repo (leave zero placeholders):
+文档正文必须全部落地为本仓库**真实可执行的命令、路由、端口与路径**（**严禁留有任何 `<TODO>` 或占位符**），并包含以下固定中文章节：
 
-- **Launch:** The exact command that builds/starts the app for verification, how its PID and logs are recorded, and how to confirm it is genuinely **ready** (not just a port open — migrations, seed data, and dependency health checks must have completed). Include how to start from an empty/clean state where possible. For short-lived CLIs, launch means building once and running each drive in an isolated temp dir/session.
-- **Doctor:** One read-only check that answers "is this instance worth driving?" — process alive, port owned by our run, running build matches current commit/artifact (no stale JAR/build), dependencies healthy, and auth valid. An agent runs Doctor first whenever starting a session or when anything looks off.
-- **Drive:** Exact, literal commands/requests/selectors from this repository — never hypothetical examples. Prefer stable handles (versioned API paths, JSON fields, ARIA roles/names, CLI flags with JSON output) over brittle details.
-- **Evidence:** Where proof artifacts are written (e.g., `.verify-evidence/<run-id>/`, gitignored) and the proof standards:
-  - Exercise the real user/caller path — never internal setters or test-only backdoors.
-  - Capture both the action and the resulting state, not only a final status code.
-  - Verify side effects (DB rows committed, read-back API response, files written, events/messages emitted, absence of server `ERROR` stack traces).
-  - Mocks are allowed only where a production boundary already isolates an external third-party system.
-  - When a dry-run or test mode is used, verify what it actually skips by observing (files, DB, network) rather than trusting its flag name.
-- **Cleanup:** How to stop instances and remove temporary state created by this run. **Never kill by broad process name** (e.g., never `pkill java` or `taskkill /IM java.exe`); kill only the exact PID(s) and Compose project started by this run. Cleanup removes runtime processes and scratch data, **never the evidence**: proof artifacts must survive teardown at the named path.
-- **Helpers:** Any helper script shipped under `.opencode/skills/verify-<app>/scripts/` must be executable (or invoked cleanly across OSes) with its exact invocation, flags, and JSON/exit-code contract documented in `SKILL.md`. A helper the next agent must reverse-engineer is not a helper.
+- **身份与组织确认（前置）**：若系统包含登录与组织/租户上下文，明确要求 Agent 在驱动业务测试前先向用户确认本次使用的**标准账密登录账号与所属组织**（或指定使用已配置的本地身份档案），并写清本地凭据存放位置（如 `.verify/identities.env`，已加入 `.gitignore`）及密码脱敏规则。
+- **启动（Launch）**：构建与启动验证实例的精确命令、如何记录精确 PID 与日志文件、以及如何确认应用**真正就绪**（端口打开不等于就绪，必须确认迁移脚本、种子数据与核心依赖健康检查全部完成）。尽量提供从干净/空状态启动的方法；对于短生命周期 CLI，启动指编译一次并在隔离临时目录/会话中执行。
+- **体检（Doctor）**：一条只读体检命令/脚本，回答“当前实例是否值得测试”——进程存活、端口确实归本次启动的 PID 所有、运行中的产物与当前工作区代码/提交一致（防测到旧 JAR/旧构建）、依赖组件健康、以及认证/指定账号与组织身份有效。Agent 每次开始会话或发现异常时都必须先跑体检。
+- **驱动验证（Drive）**：全部使用本仓库真实字面命令、接口路径、请求体与选择器——严禁写假设示例。优先依赖稳定锚点（带版本号的 API 路径、JSON 字段名、ARIA 角色/名称、JSON 输出的 CLI 参数），避免脆弱细节。
+- **证据留存与中文报告（Evidence）**：写明证据输出目录（如 `.verify-evidence/<run-id>/`，必须加入 `.gitignore`）及以下强制取证标准：
+  - 必须走真实用户/调用方链路，严禁通过内部 setter、后门接口或纯单元测试替代；
+  - 同时记录“触发动作（请求）”与“结果状态（响应与副作用）”，绝不只看一个 HTTP 状态码；
+  - 验证真实副作用（数据库已提交行记录、读回查询 API 响应、文件落盘、MQ/事件消费记录，以及应用日志无预期外 `ERROR` 堆栈）；
+  - 仅在生产架构本身已做隔离的外部第三方边界上允许使用 Mock/Stub，且必须在报告中如实披露；
+  - 若使用 dry-run 或测试模式，必须通过实际观测（文件、数据库、网络）确认其跳过了什么，不能轻信开关名称；
+  - **强制生成人类可读中文验收报告**：每次验证结束（且在清理完成后），必须在 `.verify-evidence/<run-id>/REPORT.md` 生成一份面向人类阅读的中文 Markdown 验收报告，严格参照 [`references/report-template.md`](references/report-template.md) 的 5 段式结构（总体结论、基本信息与隔离环境表、启动与体检结果表、功能与用例明细表、清理收尾状态及说明/风险提示），并附所有原始证据的相对路径链接。生成 `.opencode/skills/verify-<app>/` 时，必须把 `references/report-template.md` 一并复制到 `.opencode/skills/verify-<app>/references/report-template.md`，确保后续每次单独运行 `verify-<app>` 都能稳定产出同格式报告。
+- **清理（Cleanup）**：如何停止本次启动的实例并清理临时状态。**严禁按泛化进程名强杀进程**（例如严禁 `pkill java` 或 `taskkill /IM java.exe`），只允许按本次记录的精确 PID 与唯一 Compose 项目名回收资源。清理只删除运行时进程与临时脏数据，**绝不能删除证据目录**：原始证据与 `REPORT.md` 在清理后必须完整保留在磁盘上。
+- **辅助脚本（Helpers）**：放在 `.opencode/skills/verify-<app>/scripts/` 下的任何辅助脚本都必须可直接执行（或跨平台干净调用），并在 `SKILL.md` 中完整写明调用方式、参数说明、JSON 输出与退出码约定，同时让脚本的帮助信息与错误提示使用中文。需要下一个 Agent 反向猜源码才能用的脚本不算辅助脚本。
 
-## 3. Seed the feature map
+---
 
-Create `.opencode/skills/verify-<app>/features/README.md` plus one file per core user-facing feature (start with the top 3–5 features discovered from controllers, routes, commands, or docs).
+## 3. 初始化中文功能地图（`features/`）
 
-Follow the structure and contract in [`references/feature-map-example/`](references/feature-map-example/):
+创建 `.opencode/skills/verify-<app>/features/README.md`，以及每个目标功能对应的中文配方文件：
+- **默认范围**：从 Controller、路由、CLI 命令或文档中挑选最核心的 **3–5 个**用户/调用方功能；
+- **限定范围**：如果用户通过 `$ARGUMENTS` 指定了单个功能或某个 Controller，则**只生成用户指定的范围**，不要额外堆砌无关功能。
 
-- `features/README.md`: baseline preconditions, driving conventions, proof & skip reporting rules, feature entry contract, and index links.
-- One `<feature>.md` per feature, with a one-paragraph user-POV summary and **exactly four H2 sections** in order:
-  1. `## Sub-features`
-  2. `## How to get to it (user POV)`
-  3. `## Driving it with <harness>` (starts with `Preconditions:`, then labeled bullets pairing action, exact command, and observable result)
-  4. `## Gotchas`
+严格遵循 [`references/feature-map-example/`](references/feature-map-example/) 中的中文结构与契约：
 
-Keep internal implementation details (class names, private methods) out of the feature map. If seed data or local environment lacks a precondition a journey requires, the journey must report a failure and record the unmet precondition in `Gotchas` — never weaken the journey to make it pass.
+- `features/README.md`：包含基线前提条件、驱动约定、取证与中文报告规则、功能条目契约以及功能索引链接。
+- 每个功能一个 `<feature>.md`，开头为 H1 中文标题 + 一段调用方视角的功能概述，紧接着**严格按顺序包含四个中文二级标题**：
+  1. `## 子功能`
+  2. `## 调用入口（用户/调用方视角）`
+  3. `## 使用 <工具名> 驱动验证`（以 `前提条件：` 开头，其后每条带标签的列表项配对给出动作、精确命令与可观测结果）
+  4. `## 注意事项与避坑点`
 
-## 4. Prove the generated skill before handing it over
+功能地图中不要混入内部实现细节（Java 类名、私有方法名等）。若本地环境或种子数据缺少某条路径必需的前提条件，该路径必须如实汇报失败并将缺失前提写入 `注意事项与避坑点`，**严禁为了跑绿而删减或弱化验证路径**。
 
-Execute the generated skill's own instructions end-to-end once:
+---
 
-1. Run **Launch** and wait for readiness.
-2. Run **Doctor** and confirm it passes.
-3. Drive **one** mapped feature end-to-end (one is enough; the feature map covers the rest for future runs).
-4. Capture **Evidence** at the named artifact directory.
-5. Run **Cleanup**.
-6. Confirm the proof artifacts still exist after cleanup and no verification process/container was left stranded.
+## 4. 交付前必须端到端自证一遍
 
-If any step fails, fix the generated skill (running Cleanup after every failed attempt so ports and processes do not leak) and re-verify. A generated skill that has never been executed end-to-end is a draft, not a deliverable.
+完整按刚刚生成的 Skill 自己跑通一次端到端闭环：
 
-If you had to prove the skill in a stand-in environment (e.g., H2/Testcontainers or mocked downstream instead of the full staging stack), explicitly list every setup difference that remains unverified on the real target.
+1. 执行 **启动（Launch）** 并等待服务真正就绪；
+2. 执行 **体检（Doctor）** 并确认全部通过；
+3. 端到端真实驱动 **至少 1 个**已映射的核心功能（若用户指定了某个账号/组织或某组接口，优先驱动该目标）；
+4. 采集 **原始证据**；
+5. 执行 **清理（Cleanup）**；
+6. 严格按 `references/report-template.md` 汇总本次全链路真实证据（包含 `cleanup.json` 的清理结果），生成面向人类阅读的中文验收报告 `.verify-evidence/<run-id>/REPORT.md`；
+7. 复核清理后：原始证据与 `REPORT.md` 均完整保留在磁盘上、报告内所有相对链接有效，且没有任何验证进程、端口或容器残留。
 
-## 5. Offer the maintenance loop
+若任意一步失败，必须修复生成的 Skill（**每次失败后都要执行清理，防止端口和进程泄漏**）并重新验证。**从未真正端到端跑通的验证 Skill 只是草稿，不能交付。**
 
-After delivering the verified skill, remind the user to commit `.opencode/skills/verify-<app>/` (and ignore `.verify-evidence/` in `.gitignore`), and point them to `maintain-verification-skill` (`/maintain-verification-skill`) to keep the verification skill and feature map aligned as the codebase evolves.
+如果本次自证使用了替代环境（如 H2 / Testcontainers 或 Mock 下游而非真实测试栈），必须在 `REPORT.md` 和交付说明中逐条列出与真实目标环境的差异及尚未验证的部分。
+
+---
+
+## 5. 移交并提示维护闭环
+
+交付已自证通过的 Skill 时：
+1. 给出本次生成的中文验收报告 `.verify-evidence/<run-id>/REPORT.md` 路径，方便用户直接审阅测试内容与结论；
+2. 提醒用户将 `.opencode/skills/verify-<app>/` 提交到 Git，并将 `.verify/` 与 `.verify-evidence/` 加入 `.gitignore`；
+3. 提示用户在后续代码演进后，可随时运行 `/maintain-verification-skill` 巡检并同步验证 Skill 与功能地图。
