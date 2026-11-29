@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "skill": {
+      "*": "allow",
+      "create-verification-skill": "ask",
+      "maintain-verification-skill": "ask",
+      "run-verification": "allow",
+      "verify-*": "allow"
+    }
+  }
+}

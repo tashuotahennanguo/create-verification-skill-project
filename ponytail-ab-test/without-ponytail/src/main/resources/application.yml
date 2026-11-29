@@ -1,0 +1,39 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: order-demo
+  datasource:
+    url: jdbc:h2:mem:orderdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+app:
+  rate-limit:
+    enabled: true
+    rules:
+      create-order:
+        limit: 10
+        window: 1m
+  notification:
+    enabled: true
+    subscriptions:
+      ORG_A:
+        - EMAIL
+        - SMS
+        - DINGTALK
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
