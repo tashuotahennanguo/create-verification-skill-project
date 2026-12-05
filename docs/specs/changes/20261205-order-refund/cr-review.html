@@ -1,0 +1,1464 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>订单申请退款与事件时间线解析</title>
+<style>
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-2: #f1f5f9;
+    --border: #d8dee4;
+    --text: #1f2328;
+    --muted: #59636e;
+    --accent: #0969da;
+    --accent-soft: #ddf4ff;
+    --green: #1a7f37;
+    --green-bg: #dafbe1;
+    --green-line: #e6ffec;
+    --green-num: #ccffd8;
+    --red: #cf222e;
+    --red-bg: #ffebe9;
+    --red-line: #ffebe9;
+    --red-num: #ffd7d5;
+    --amber: #9a6700;
+    --amber-bg: #fff8c5;
+    --purple: #8250df;
+    --purple-bg: #fbefff;
+    --code-bg: #ffffff;
+    --hunk-bg: #eef6ff;
+    --highlight: #fff2a8;
+    --shadow: 0 2px 8px rgba(31, 35, 40, 0.06);
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  [data-theme="dark"] {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --surface-2: #1f2630;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --accent-soft: rgba(56, 139, 253, 0.16);
+    --green: #3fb950;
+    --green-bg: rgba(46, 160, 67, 0.2);
+    --green-line: rgba(46, 160, 67, 0.15);
+    --green-num: rgba(46, 160, 67, 0.3);
+    --red: #f85149;
+    --red-bg: rgba(248, 81, 73, 0.2);
+    --red-line: rgba(248, 81, 73, 0.15);
+    --red-num: rgba(248, 81, 73, 0.3);
+    --amber: #d29922;
+    --amber-bg: rgba(187, 128, 9, 0.2);
+    --purple: #bc8cff;
+    --purple-bg: rgba(163, 113, 247, 0.2);
+    --code-bg: #0d1117;
+    --hunk-bg: rgba(56, 139, 253, 0.12);
+    --highlight: rgba(210, 153, 34, 0.32);
+    --shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--font-sans); background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.5;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 12px; box-shadow: var(--shadow);
+  }
+  .top-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .top-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .meta-sub { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .b-pass { background: var(--green-bg); color: var(--green); }
+  .b-warn { background: var(--amber-bg); color: var(--amber); }
+  .b-block { background: var(--red-bg); color: var(--red); }
+  .b-info { background: var(--accent-soft); color: var(--accent); }
+  .b-purple { background: var(--purple-bg); color: var(--purple); }
+  .b-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+  .b-high { background: var(--red-bg); color: var(--red); }
+  .b-medium { background: var(--amber-bg); color: var(--amber); }
+  .b-low { background: var(--green-bg); color: var(--green); }
+
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .btn:hover { background: var(--surface-2); }
+  .btn-primary {
+    background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600;
+  }
+  .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
+  .btn-sm { padding: 3px 9px; font-size: 12px; }
+  .btn-success { background: var(--green); color: #fff; border-color: var(--green); }
+  .btn-danger { color: var(--red); border-color: var(--red); }
+
+  .layout {
+    display: grid; grid-template-columns: 310px minmax(0, 1fr);
+    min-height: calc(100vh - 60px);
+  }
+  .sidebar {
+    background: var(--surface); border-right: 1px solid var(--border);
+    padding: 14px 12px; position: sticky; top: 59px; height: calc(100vh - 59px);
+    overflow-y: auto;
+  }
+  .nav-section-title {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--muted); margin: 14px 8px 6px;
+  }
+  .nav-section-title:first-child { margin-top: 2px; }
+  .nav-item {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px;
+    border: 1px solid transparent; transition: background 0.12s;
+  }
+  .nav-item:hover { background: var(--surface-2); }
+  .nav-item.active {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+  }
+  .nav-item-main { min-width: 0; flex: 1; }
+  .nav-item-title { font-weight: 600; font-size: 13px; word-break: break-word; }
+  .nav-item-sub { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+  .nav-check { margin-top: 2px; cursor: pointer; accent-color: var(--green); }
+
+  .main { padding: 20px 24px 80px; min-width: 0; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 18px; margin-bottom: 16px; box-shadow: var(--shadow);
+  }
+  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 12px; margin-bottom: 16px;
+  }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi.clickable { cursor: pointer; transition: border-color 0.15s; }
+  .kpi.clickable:hover { border-color: var(--accent); }
+  .kpi-label { font-size: 12px; color: var(--muted); }
+  .kpi-val { font-size: 18px; font-weight: 700; margin-top: 4px; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td {
+    text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { font-size: 12px; color: var(--muted); background: var(--surface-2); font-weight: 600; }
+  .loc-link {
+    color: var(--accent); font-family: var(--font-mono); font-size: 12px;
+    text-decoration: none; cursor: pointer; border-bottom: 1px dashed var(--accent);
+  }
+  .loc-link:hover { opacity: 0.8; }
+
+  .focus-list { margin: 0; padding-left: 18px; }
+  .focus-list li { margin-bottom: 8px; }
+
+  .group-header {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 18px; margin-bottom: 12px; box-shadow: var(--shadow);
+  }
+  .group-header-top {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 12px; flex-wrap: wrap;
+  }
+  .group-desc { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+
+  /* 调用链导览条 */
+  .flow-strip {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-top: 12px; padding: 10px 12px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .flow-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-right: 4px; }
+  .flow-node {
+    font-family: var(--font-mono); font-size: 12px; padding: 3px 9px;
+    border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
+    font-weight: 600;
+  }
+  .flow-arrow { color: var(--muted); font-weight: 700; font-size: 12px; }
+
+  /* 本组文件速览条 */
+  .file-outline {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .outline-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .outline-pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+    border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2);
+    font-size: 12px; font-family: var(--font-mono); cursor: pointer;
+  }
+  .outline-pill:hover { border-color: var(--accent); color: var(--accent); }
+
+  .file-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    margin-bottom: 16px; overflow: hidden; box-shadow: var(--shadow);
+  }
+  .file-header {
+    background: var(--surface-2); padding: 9px 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    cursor: pointer; user-select: none; flex-wrap: wrap;
+  }
+  .file-path { font-family: var(--font-mono); font-size: 13px; font-weight: 600; word-break: break-all; }
+  .stat-add { color: var(--green); font-family: var(--font-mono); font-weight: 600; }
+  .stat-del { color: var(--red); font-family: var(--font-mono); font-weight: 600; }
+
+  .diff-wrap { overflow-x: auto; background: var(--code-bg); }
+  .diff-table {
+    width: 100%; border-collapse: collapse; font-family: var(--font-mono);
+    font-size: 12.5px; line-height: 1.55; table-layout: fixed;
+  }
+  .diff-table td { padding: 0; border: none; vertical-align: top; }
+  .hunk-row td {
+    background: var(--hunk-bg); color: var(--muted); padding: 4px 10px;
+    font-size: 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  }
+  .hunk-sym { color: var(--accent); font-weight: 700; margin-right: 8px; }
+  .ln-col {
+    width: 48px; min-width: 48px; text-align: right; padding: 0 8px !important;
+    color: var(--muted); user-select: none; border-right: 1px solid var(--border) !important;
+    position: relative;
+  }
+  .sign-col { width: 20px; text-align: center; user-select: none; color: var(--muted); }
+  .code-col {
+    white-space: pre-wrap; word-break: break-all; padding: 0 10px 0 4px !important;
+  }
+  .diff-row.add .code-col, .diff-row.add .sign-col { background: var(--green-line); }
+  .diff-row.add .ln-col { background: var(--green-num); }
+  .diff-row.del .code-col, .diff-row.del .sign-col { background: var(--red-line); }
+  .diff-row.del .ln-col { background: var(--red-num); }
+  .diff-row.flash td { background: var(--highlight) !important; transition: background 0.8s; }
+
+  .add-cmt-btn {
+    position: absolute; left: 2px; top: 1px; width: 17px; height: 17px; line-height: 15px;
+    text-align: center; border-radius: 4px; border: none; background: var(--accent);
+    color: #fff; font-weight: 700; font-size: 13px; cursor: pointer;
+    opacity: 0; transition: opacity 0.1s; padding: 0;
+  }
+  .diff-row:hover .add-cmt-btn, .add-cmt-btn:focus { opacity: 1; }
+
+  .inline-thread-cell {
+    background: var(--bg) !important; padding: 8px 14px !important;
+    border-top: 1px solid var(--border) !important; border-bottom: 1px solid var(--border) !important;
+    font-family: var(--font-sans);
+  }
+  .ai-card, .human-card, .editor-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; margin-bottom: 8px;
+  }
+  .ai-card:last-child, .human-card:last-child, .editor-card:last-child { margin-bottom: 0; }
+  .ai-card.accepted { border-left: 4px solid var(--green); }
+  .ai-card.rejected { opacity: 0.55; border-left: 4px solid var(--muted); }
+  .ai-card.pending { border-left: 4px solid var(--amber); }
+  .human-card { border-left: 4px solid var(--accent); }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin-bottom: 6px;
+  }
+  .card-body { font-size: 13px; white-space: pre-wrap; margin: 4px 0; }
+  .card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+
+  textarea, select, input[type="text"] {
+    width: 100%; font-family: var(--font-sans); font-size: 13px;
+    padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text);
+  }
+  textarea:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+
+  .tok-kw { color: #cf222e; font-weight: 600; }
+  .tok-ann { color: #9a6700; }
+  .tok-str { color: #0a3069; }
+  .tok-cmt { color: #6e7781; font-style: italic; }
+  .tok-num { color: #0550ae; }
+  [data-theme="dark"] .tok-kw { color: #ff7b72; }
+  [data-theme="dark"] .tok-ann { color: #d29922; }
+  [data-theme="dark"] .tok-str { color: #a5d6ff; }
+  [data-theme="dark"] .tok-cmt { color: #8b949e; }
+  [data-theme="dark"] .tok-num { color: #79c0ff; }
+
+  .drawer-mask {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 60;
+    display: none; justify-content: flex-end;
+  }
+  .drawer-mask.open { display: flex; }
+  .drawer {
+    width: min(620px, 95vw); height: 100vh; background: var(--surface);
+    border-left: 1px solid var(--border); display: flex; flex-direction: column;
+    box-shadow: -6px 0 24px rgba(0, 0, 0, 0.2);
+  }
+  .drawer-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .drawer-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+  .drawer-foot {
+    padding: 12px 18px; border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .prompt-preview {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; font-family: var(--font-mono); font-size: 12px;
+    white-space: pre-wrap; max-height: 360px; overflow-y: auto; line-height: 1.5;
+  }
+  .toast {
+    position: fixed; bottom: 24px; right: 24px; z-index: 90;
+    background: #1f2328; color: #fff; padding: 10px 16px; border-radius: 8px;
+    font-size: 13px; font-weight: 500; box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+    opacity: 0; transform: translateY(10px); transition: all 0.2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .empty-tip { color: var(--muted); font-size: 13px; padding: 10px 0; }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-left">
+      <div>
+        <h1 class="top-title" id="topTitle"></h1>
+        <div class="meta-sub" id="topMeta"></div>
+      </div>
+      <span class="badge" id="verdictBadge"></span>
+      <span class="badge b-info" id="statsBadge"></span>
+    </div>
+    <div class="top-actions">
+      <button class="btn" id="btnViewMode" title="切换 Unified / Split 双栏视图">视图：Unified</button>
+      <button class="btn" id="btnTheme">浅色 / 深色</button>
+      <button class="btn btn-primary" id="btnOpenCart">导出 AI 修改指令 (<span id="cartCount">0</span>)</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main" id="mainArea"></main>
+  </div>
+
+  <div class="drawer-mask" id="drawerMask">
+    <div class="drawer" role="dialog" aria-label="AI 修改指令篮">
+      <div class="drawer-head">
+        <strong>AI 修改指令篮（可直接粘贴回 OpenCode）</strong>
+        <button class="btn btn-sm" id="btnCloseCart">关闭</button>
+      </div>
+      <div class="drawer-body">
+        <div style="margin-bottom: 14px;">
+          <label style="font-size:12px;font-weight:600;color:var(--muted);display:block;margin-bottom:4px;">
+            全局补充说明（可选，例如整体命名调整、额外边界场景）：
+          </label>
+          <textarea id="globalNote" rows="2" placeholder="可选：输入跨文件或整体修改要求..."></textarea>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:12px;font-weight:600;color:var(--muted);">已生成的结构化修改指令预览</span>
+          <button class="btn btn-sm btn-danger" id="btnClearState">清空本地批注</button>
+        </div>
+        <div class="prompt-preview" id="promptPreview"></div>
+      </div>
+      <div class="drawer-foot">
+        <button class="btn" id="btnDownloadJson">下载 human-feedback.json</button>
+        <button class="btn btn-primary" id="btnCopyPrompt">一键复制修改指令</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script id="review-payload" type="application/json">{"meta": {"title": "订单申请退款与事件时间线解析", "changeDir": "docs/specs/changes/20261205-order-refund", "round": 1, "verdict": "PASS_WITH_COMMENTS", "summary": "新增 POST /{orderNo}/refund 与 GET /{orderNo}/timeline：在既有 getOrder 归属校验与 updateStatusIfMatch 原子状态闸门之上完成 PAID->REFUNDED 状态流转与同事务审计落库，并复用注入的 Jackson ObjectMapper 解析 event_log payload 生成结构化时间线；逐条核对 Spec 契约、6 项核心失败模式与 3 条 RULE 红线均一致，仅余 3 项可观测性与测试补强类 P2。", "slopAudit": "通过：未新增接口/策略/退款单表，pom.xml 无依赖变更，复用既有 OrderMapper.updateStatusIfMatch 与 ObjectMapper；新增注释仅解释并发闸门与降级取舍，与同包老代码画风一致。", "gates": {"compile": "✅", "tests": "✅ 15/15（OrderServiceTest 13 + PricingRiskServiceTest 2）", "staticAnalysis": "未配置"}, "loopHistory": "第 1 轮首审即通过（P0=0/P1=0/P2=3，未打回 java-coder）。已按 v2 架构升级为垂直功能切片并补充失败模式表与存量影响面。", "repo": "create-verification-skill-project", "branch": "master", "headCommit": "72fc396", "generatedAt": "2026-12-06 01:50:16"}, "stats": {"files": 6, "hunks": 32, "additions": 388, "deletions": 1}, "acMatrix": [{"id": "AC-1", "summary": "已支付订单退款成功：状态变 REFUNDED、条件更新调用 1 次、审计 insert 1 次", "impl": "OrderService.java:refundOrder", "test": "OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit", "status": "✅"}, {"id": "AC-2", "summary": "退款金额 > 实付金额抛 PARAM_INVALID，且不发生任何写操作", "impl": "OrderService.java:refundOrder（金额上限校验）", "test": "OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite", "status": "✅"}, {"id": "AC-3", "summary": "非 PAID 或并发已退款（条件更新 0 行）抛 INVALID_ORDER_STATUS 且不写审计", "impl": "OrderService.java:refundOrder（updateStatusIfMatch 影响行数闸门）", "test": "OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit", "status": "✅"}, {"id": "AC-4", "summary": "buyer-2 退款 buyer-1 订单抛 FORBIDDEN，且不更新状态、不写审计", "impl": "OrderService.java:refundOrder -> getOrder", "test": "OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite", "status": "✅"}, {"id": "AC-5", "summary": "审计行 eventType/eventId/payload 字段齐全、reason 已 trim，且不恢复库存/不释放券/不发 MQ", "impl": "OrderService.java:refundOrder（payload 组装 + OrderEventLog insert）", "test": "OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects", "status": "✅"}, {"id": "AC-6", "summary": "时间线 3 行按 id 升序结构化映射：中文摘要、金额来源区分、退款行带 reason", "impl": "OrderService.java:getOrderTimeline / toTimelineItem / summarize", "test": "OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder", "status": "✅"}, {"id": "AC-7", "summary": "脏 payload 单行降级：不抛异常，eventType/summary 回退列值、occurredAt 取 consumed_at、amount/reason 为 null", "impl": "OrderService.java:parsePayload + toTimelineItem 降级分支", "test": "OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing", "status": "✅"}, {"id": "AC-8", "summary": "时间线越权抛 FORBIDDEN 且不发起事件查询", "impl": "OrderService.java:getOrderTimeline -> getOrder", "test": "OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents", "status": "✅"}, {"id": "AC-9", "summary": "reason 空白/超 120 字符、refundAmountCents 空/0 时返回 400 PARAM_INVALID 且提示含字段名", "impl": "RefundOrderRequest.java 注解 + OrderController.java:@Valid + 既有 GlobalExceptionHandler", "test": "无 MockMvc 基建（交由 /verify 端到端验收 + 注解静态检查）", "status": "⏳ 待 /verify"}], "ruleSources": ["CONSTITUTION.md", "RULE.md", "AGENTS.md"], "ruleLedger": [{"id": "RULE-JSON-01", "summary": "严禁 Fastjson，统一注入 Jackson ObjectMapper", "source": "RULE.md", "severity": "P0", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 240, "evidence": "序列化用注入的 objectMapper.writeValueAsString，反序列化用 readValue(OrderEventMessage)，全仓无 fastjson 引用"}, {"id": "RULE-SEC-01", "summary": "用户态订单读写必须先校验资源归属", "source": "RULE.md", "severity": "P0", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 213, "evidence": "refundOrder 与 getOrderTimeline 均首行调用 getOrder(userId, orderNo)，userId 全部取自 UserContext"}, {"id": "RULE-TX-01", "summary": "写事务必须声明 rollbackFor 且禁止提交前发 MQ", "source": "RULE.md", "severity": "P1", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 211, "evidence": "退款方法标注 @Transactional(rollbackFor = Exception.class)，状态更新与审计 insert 同事务，无 RPC/MQ"}, {"id": "CONSTITUTION-异常响应", "summary": "统一 Result<T> + BizException(ErrorCode, 中文提示)，禁止吞异常返回 null", "source": "CONSTITUTION.md", "severity": "P1", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "line": 73, "evidence": "两个新路由均 Result.ok(...) 透传，异常由 GlobalExceptionHandler 统一映射"}, {"id": "CONSTITUTION-原子更新", "summary": "条件原子更新写在 Mapper XML，严禁 ${} 拼接用户输入", "source": "CONSTITUTION.md", "severity": "P0", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 218, "evidence": "复用既有 OrderMapper.updateStatusIfMatch（全部 #{} 参数化），以影响行数判定 PAID->REFUNDED"}, {"id": "CONSTITUTION-金额单位", "summary": "金额统一 Long 单位分，后缀 Cents", "source": "CONSTITUTION.md", "severity": "P2", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java", "line": 18, "evidence": "refundAmountCents 为 Long + @Min(1)"}, {"id": "CONSTITUTION-分层结构", "summary": "controller -> service -> mapper 三层，无额外 Service 接口层、无私加依赖", "source": "CONSTITUTION.md", "severity": "P2", "status": "✅ 合规", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 212, "evidence": "直接写在具体 @Service 类，pom.xml 无改动"}], "focusPoints": [{"file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 218, "topic": "并发状态机唯一闸门与补偿边界", "reason": "退款防重完全依赖 updateStatusIfMatch 影响行数；请确认「影响行数为 0 一律 409、且不恢复库存/不释放优惠券」符合业务预期。"}, {"file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 214, "topic": "校验顺序：金额上限先于状态校验", "reason": "先校验金额再条件更新，非 PAID 订单若金额超限会返回 400 而非 409；请确认前端/客服按此优先级提示。"}, {"file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 285, "topic": "脏 payload 的摘要降级语义", "reason": "解析失败行 summary 直接回显原始 event_type（如 ORDER_PAID）而非中文摘要，建议产品侧最终确认一次。"}, {"file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "line": 70, "topic": "新路由鉴权覆盖与 HTTP 状态码", "reason": "退款路由默认 200（与 createOrder 的 201 不同）；请确认 AuthInterceptor 已覆盖 /api/v1/orders/** 且前端按 200 处理。"}], "impactAnalysis": [{"component": "OrderEventMessage（新增 2 个可空字段）", "file": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java", "line": 20, "affectedCallers": "OrderEventProducer.publish（发 ORDER_CREATED/PAID/CANCELLED MQ）、OrderEventConsumer（消费落库）", "compatibility": "✅ 向后兼容（新增 refundReason/refundAmountCents 默认 null，老消息读写不受影响）", "regressionCheck": "已有下单/支付/取消单测全绿", "risk": "low"}, {"component": "OrderService 构造器新增 ObjectMapper 注入", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 56, "affectedCallers": "Spring 容器自动装配（已有 Jackson AutoConfiguration）；直接 new OrderService(...) 的单测 OrderServiceTest.setUp", "compatibility": "✅ 兼容（OrderServiceTest 已同步更新构造器参数，无其他手工 new 调用方）", "regressionCheck": "mvn test 全量 15/15 通过", "risk": "low"}], "failureModes": [{"scenario": "并发重复退款", "expected": "1 个 200，其余 409 INVALID_ORDER_STATUS，不写审计、不恢复库存、不释放优惠券", "evidence": "单测 refundOrder_whenConditionalUpdateMatchesNothing + OrderMapper.updateStatusIfMatch 原子条件更新", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 218, "status": "✅ 已验证"}, {"scenario": "退款金额 > 实付金额", "expected": "400 PARAM_INVALID，不发起数据库更新与审计写入", "evidence": "单测 refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 214, "status": "✅ 已验证"}, {"scenario": "越权退款 / 越权查时间线", "expected": "403 FORBIDDEN，不更新状态、不查事件、不写审计", "evidence": "单测 refundOrder/getOrderTimeline 越权用例 + 复用 getOrder(userId, orderNo)", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 213, "status": "✅ 已验证"}, {"scenario": "审计 JSON 序列化失败", "expected": "500 INTERNAL_ERROR，事务回滚，不写入审计行且订单保持 PAID", "evidence": "单测 refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit（注：F-1 建议补充 error 日志）", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 241, "status": "✅ 已验证"}, {"scenario": "历史 payload 脏数据 / 非法 JSON", "expected": "单行降级不抛异常，不拖垮整个时间线；eventType/summary 回退列值，occurredAt 取 consumed_at，amount/reason 置 null", "evidence": "单测 getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing + parsePayload 容错", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 291, "status": "✅ 已验证"}, {"scenario": "DB 异常 / 审计 insert 失败", "expected": "整体原子回滚，订单状态更新与审计写入同成功同回滚", "evidence": "@Transactional(rollbackFor = Exception.class) 覆盖退款写路径", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 211, "status": "✅ 已验证"}, {"scenario": "非法入参（空 reason / 超 120 字符 / 金额 <= 0）", "expected": "400 PARAM_INVALID，错误提示包含字段名", "evidence": "RefundOrderRequest JSR-303 注解 + Controller @Valid + GlobalExceptionHandler（待 /verify 端到端实测）", "file": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java", "line": 14, "status": "⏳ 待 /verify"}], "groups": [{"id": "group-impact", "kind": "impact", "title": "存量影响面与共享基础设施", "risk": "low", "description": "改动了既有共享消息 OrderEventMessage（+2 可空字段）与 OrderService/Test 的 ObjectMapper 依赖注入；先确认不破坏既有下单/支付/取消链路。", "flow": ["OrderEventMessage (+2可空字段)", "OrderService (+ObjectMapper 注入)", "OrderServiceTest (构造器适配)"], "fileRoles": {"order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java": {"role": "impact", "label": "存量契约", "defaultCollapsed": false}, "order-service/src/main/java/com/company/orderhub/service/OrderService.java": {"role": "shared", "label": "依赖注入", "defaultCollapsed": true}, "order-service/src/main/java/com/company/orderhub/controller/OrderController.java": {"role": "shared", "label": "Import", "defaultCollapsed": true}, "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": {"role": "shared", "label": "测试夹具初始化", "defaultCollapsed": true}}, "hunkIds": [5, 6, 7, 8, 9, 1, 2, 15, 16, 17, 18]}, {"id": "group-refund", "kind": "feature", "title": "功能 A：已支付订单申请退款", "risk": "high", "description": "本次唯一写链路，已将 OrderController、OrderService、OrderServiceTest 中属于退款功能的方法独立切出，按真实请求执行顺序一条龙审阅。", "flow": ["POST /{orderNo}/refund", "OrderController#refundOrder [入口]", "RefundOrderRequest [参数校验]", "OrderService#refundOrder [核心·事务]", "OrderServiceTest [6条单测]"], "fileRoles": {"order-service/src/main/java/com/company/orderhub/controller/OrderController.java": {"role": "entry", "label": "入口路由", "defaultCollapsed": false}, "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java": {"role": "dto", "label": "入参DTO", "defaultCollapsed": true}, "order-service/src/main/java/com/company/orderhub/service/OrderService.java": {"role": "core", "label": "核心事务逻辑", "defaultCollapsed": false}, "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": {"role": "test", "label": "退款单测", "defaultCollapsed": false}}, "hunkIds": [3, 32, 10, 19, 20, 21, 22, 23, 24, 28, 29]}, {"id": "group-timeline", "kind": "feature", "title": "功能 B：订单事件时间线解析", "risk": "medium", "description": "只读查询链路，将 OrderController、OrderService 与 OrderServiceTest 中属于时间线解析的方法独立切出；重点核对 Jackson 容错解析与单行脏数据降级逻辑。", "flow": ["GET /{orderNo}/timeline", "OrderController#getOrderTimeline [入口]", "OrderService#getOrderTimeline -> toTimelineItem -> parsePayload / summarize [核心]", "OrderTimelineItem [出参DTO]", "OrderServiceTest [3条单测]"], "fileRoles": {"order-service/src/main/java/com/company/orderhub/controller/OrderController.java": {"role": "entry", "label": "入口路由", "defaultCollapsed": false}, "order-service/src/main/java/com/company/orderhub/service/OrderService.java": {"role": "core", "label": "核心解析与降级", "defaultCollapsed": false}, "order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java": {"role": "dto", "label": "出参DTO", "defaultCollapsed": true}, "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": {"role": "test", "label": "时间线单测", "defaultCollapsed": false}}, "hunkIds": [4, 11, 12, 13, 14, 31, 25, 26, 27, 30]}], "files": [{"path": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "oldPath": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "status": "MODIFIED", "additions": 13, "deletions": 0, "hunks": [{"id": 1, "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "header": "@@ -3,7 +3,9 @@ package com.company.orderhub.controller;", "section": "package com.company.orderhub.controller;", "symbol": "", "oldStart": 3, "oldCount": 7, "newStart": 3, "newCount": 9, "additions": 2, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 3, "newLine": 3, "text": "import com.company.common.api.Result;"}, {"type": "ctx", "oldLine": 4, "newLine": 4, "text": "import com.company.orderhub.config.UserContext;"}, {"type": "ctx", "oldLine": 5, "newLine": 5, "text": "import com.company.orderhub.dto.CreateOrderRequest;"}, {"type": "add", "oldLine": null, "newLine": 6, "text": "import com.company.orderhub.dto.OrderTimelineItem;"}, {"type": "ctx", "oldLine": 6, "newLine": 7, "text": "import com.company.orderhub.dto.PageResult;"}, {"type": "add", "oldLine": null, "newLine": 8, "text": "import com.company.orderhub.dto.RefundOrderRequest;"}, {"type": "ctx", "oldLine": 7, "newLine": 9, "text": "import com.company.orderhub.entity.Order;"}, {"type": "ctx", "oldLine": 8, "newLine": 10, "text": "import com.company.orderhub.entity.OrderEventLog;"}, {"type": "ctx", "oldLine": 9, "newLine": 11, "text": "import com.company.orderhub.service.OrderService;"}]}, {"id": 2, "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "header": "@@ -64,3 +66,4 @@ OrderController (fields/preamble)", "section": "OrderController (fields/preamble)", "symbol": "OrderController (fields/preamble)", "oldStart": 64, "oldCount": 3, "newStart": 66, "newCount": 4, "additions": 1, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 64, "newLine": 66, "text": "    public Result<List<OrderEventLog>> listOrderEvents(@PathVariable String orderNo) {"}, {"type": "ctx", "oldLine": 65, "newLine": 67, "text": "        return Result.ok(orderService.listOrderEvents(UserContext.getUserId(), orderNo));"}, {"type": "ctx", "oldLine": 66, "newLine": 68, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 69, "text": ""}]}, {"id": 3, "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "header": "@@ -64,0 +70,6 @@ OrderController#refundOrder", "section": "OrderController#refundOrder", "symbol": "OrderController#refundOrder", "oldStart": 64, "oldCount": 0, "newStart": 70, "newCount": 6, "additions": 6, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 70, "text": "    @PostMapping(\"/{orderNo}/refund\")"}, {"type": "add", "oldLine": null, "newLine": 71, "text": "    public Result<Order> refundOrder(@PathVariable String orderNo,"}, {"type": "add", "oldLine": null, "newLine": 72, "text": "                                     @Valid @RequestBody RefundOrderRequest request) {"}, {"type": "add", "oldLine": null, "newLine": 73, "text": "        return Result.ok(orderService.refundOrder(UserContext.getUserId(), orderNo, request));"}, {"type": "add", "oldLine": null, "newLine": 74, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 75, "text": ""}]}, {"id": 4, "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "header": "@@ -67,1 +76,5 @@ OrderController#getOrderTimeline", "section": "OrderController#getOrderTimeline", "symbol": "OrderController#getOrderTimeline", "oldStart": 67, "oldCount": 1, "newStart": 76, "newCount": 5, "additions": 4, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 76, "text": "    @GetMapping(\"/{orderNo}/timeline\")"}, {"type": "add", "oldLine": null, "newLine": 77, "text": "    public Result<List<OrderTimelineItem>> getOrderTimeline(@PathVariable String orderNo) {"}, {"type": "add", "oldLine": null, "newLine": 78, "text": "        return Result.ok(orderService.getOrderTimeline(UserContext.getUserId(), orderNo));"}, {"type": "add", "oldLine": null, "newLine": 79, "text": "    }"}, {"type": "ctx", "oldLine": 67, "newLine": 80, "text": "}"}]}]}, {"path": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java", "oldPath": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java", "status": "MODIFIED", "additions": 2, "deletions": 0, "hunks": [{"id": 5, "file": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java", "header": "@@ -17,5 +17,7 @@ public class OrderEventMessage {", "section": "public class OrderEventMessage {", "symbol": "", "oldStart": 17, "oldCount": 5, "newStart": 17, "newCount": 7, "additions": 2, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 17, "newLine": 17, "text": "    private String sku;"}, {"type": "ctx", "oldLine": 18, "newLine": 18, "text": "    private Integer quantity;"}, {"type": "ctx", "oldLine": 19, "newLine": 19, "text": "    private Long totalAmountCents;"}, {"type": "add", "oldLine": null, "newLine": 20, "text": "    private String refundReason;"}, {"type": "add", "oldLine": null, "newLine": 21, "text": "    private Long refundAmountCents;"}, {"type": "ctx", "oldLine": 20, "newLine": 22, "text": "    private String occurredAt;"}, {"type": "ctx", "oldLine": 21, "newLine": 23, "text": "}"}]}]}, {"path": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "oldPath": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "status": "MODIFIED", "additions": 113, "deletions": 0, "hunks": [{"id": 6, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -11,7 +11,10 @@ import com.company.common.rpc.RiskCheckResponse;", "section": "import com.company.common.rpc.RiskCheckResponse;", "symbol": "", "oldStart": 11, "oldCount": 7, "newStart": 11, "newCount": 10, "additions": 3, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 11, "newLine": 11, "text": "import com.company.orderhub.client.PricingRiskRpcGateway;"}, {"type": "ctx", "oldLine": 12, "newLine": 12, "text": "import com.company.orderhub.config.OrderHubProperties;"}, {"type": "ctx", "oldLine": 13, "newLine": 13, "text": "import com.company.orderhub.dto.CreateOrderRequest;"}, {"type": "add", "oldLine": null, "newLine": 14, "text": "import com.company.orderhub.dto.OrderEventMessage;"}, {"type": "add", "oldLine": null, "newLine": 15, "text": "import com.company.orderhub.dto.OrderTimelineItem;"}, {"type": "ctx", "oldLine": 14, "newLine": 16, "text": "import com.company.orderhub.dto.PageResult;"}, {"type": "add", "oldLine": null, "newLine": 17, "text": "import com.company.orderhub.dto.RefundOrderRequest;"}, {"type": "ctx", "oldLine": 15, "newLine": 18, "text": "import com.company.orderhub.entity.Order;"}, {"type": "ctx", "oldLine": 16, "newLine": 19, "text": "import com.company.orderhub.entity.OrderEventLog;"}, {"type": "ctx", "oldLine": 17, "newLine": 20, "text": "import com.company.orderhub.entity.Product;"}]}, {"id": 7, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -19,6 +22,8 @@ import com.company.orderhub.mapper.OrderEventLogMapper;", "section": "import com.company.orderhub.mapper.OrderEventLogMapper;", "symbol": "", "oldStart": 19, "oldCount": 6, "newStart": 22, "newCount": 8, "additions": 2, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 19, "newLine": 22, "text": "import com.company.orderhub.mapper.OrderMapper;"}, {"type": "ctx", "oldLine": 20, "newLine": 23, "text": "import com.company.orderhub.mapper.ProductMapper;"}, {"type": "ctx", "oldLine": 21, "newLine": 24, "text": "import com.company.orderhub.mq.OrderEventProducer;"}, {"type": "add", "oldLine": null, "newLine": 25, "text": "import com.fasterxml.jackson.core.JsonProcessingException;"}, {"type": "add", "oldLine": null, "newLine": 26, "text": "import com.fasterxml.jackson.databind.ObjectMapper;"}, {"type": "ctx", "oldLine": 22, "newLine": 27, "text": "import lombok.RequiredArgsConstructor;"}, {"type": "ctx", "oldLine": 23, "newLine": 28, "text": "import lombok.extern.slf4j.Slf4j;"}, {"type": "ctx", "oldLine": 24, "newLine": 29, "text": "import org.springframework.stereotype.Service;"}]}, {"id": 8, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -27,7 +32,9 @@ import org.springframework.transaction.support.TransactionSynchronization;", "section": "import org.springframework.transaction.support.TransactionSynchronization;", "symbol": "", "oldStart": 27, "oldCount": 7, "newStart": 32, "newCount": 9, "additions": 2, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 27, "newLine": 32, "text": "import org.springframework.transaction.support.TransactionSynchronizationManager;"}, {"type": "ctx", "oldLine": 28, "newLine": 33, "text": "import org.springframework.util.StringUtils;"}, {"type": "ctx", "oldLine": 29, "newLine": 34, "text": ""}, {"type": "add", "oldLine": null, "newLine": 35, "text": "import java.time.Instant;"}, {"type": "ctx", "oldLine": 30, "newLine": 36, "text": "import java.time.LocalDateTime;"}, {"type": "add", "oldLine": null, "newLine": 37, "text": "import java.time.ZoneId;"}, {"type": "ctx", "oldLine": 31, "newLine": 38, "text": "import java.time.format.DateTimeFormatter;"}, {"type": "ctx", "oldLine": 32, "newLine": 39, "text": "import java.util.List;"}, {"type": "ctx", "oldLine": 33, "newLine": 40, "text": "import java.util.UUID;"}]}, {"id": 9, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -46,6 +53,7 @@ public class OrderService {", "section": "public class OrderService {", "symbol": "", "oldStart": 46, "oldCount": 6, "newStart": 53, "newCount": 7, "additions": 1, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 46, "newLine": 53, "text": "    private final PricingRiskRpcGateway pricingRiskRpcGateway;"}, {"type": "ctx", "oldLine": 47, "newLine": 54, "text": "    private final OrderEventProducer orderEventProducer;"}, {"type": "ctx", "oldLine": 48, "newLine": 55, "text": "    private final OrderHubProperties properties;"}, {"type": "add", "oldLine": null, "newLine": 56, "text": "    private final ObjectMapper objectMapper;"}, {"type": "ctx", "oldLine": 49, "newLine": 57, "text": ""}, {"type": "ctx", "oldLine": 50, "newLine": 58, "text": "    @Transactional(rollbackFor = Exception.class)"}, {"type": "ctx", "oldLine": 51, "newLine": 59, "text": "    public Order createOrder(String userId, String idempotencyKey, CreateOrderRequest request) {"}]}, {"id": 10, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -200,3 +208,48 @@ OrderService#refundOrder", "section": "OrderService#refundOrder", "symbol": "OrderService#refundOrder", "oldStart": 200, "oldCount": 3, "newStart": 208, "newCount": 48, "additions": 45, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 200, "newLine": 208, "text": "                .orderByAsc(OrderEventLog::getId));"}, {"type": "ctx", "oldLine": 201, "newLine": 209, "text": "    }"}, {"type": "ctx", "oldLine": 202, "newLine": 210, "text": ""}, {"type": "add", "oldLine": null, "newLine": 211, "text": "    @Transactional(rollbackFor = Exception.class)"}, {"type": "add", "oldLine": null, "newLine": 212, "text": "    public Order refundOrder(String userId, String orderNo, RefundOrderRequest request) {"}, {"type": "add", "oldLine": null, "newLine": 213, "text": "        Order order = getOrder(userId, orderNo);"}, {"type": "add", "oldLine": null, "newLine": 214, "text": "        if (request.getRefundAmountCents() > order.getTotalAmountCents()) {"}, {"type": "add", "oldLine": null, "newLine": 215, "text": "            throw new BizException(ErrorCode.PARAM_INVALID, \"退款金额不能超过订单实付金额\");"}, {"type": "add", "oldLine": null, "newLine": 216, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 217, "text": "        // 条件更新是唯一并发闸门：非 PAID 或已被并发退款时影响行数为 0，不再恢复库存/释放优惠券"}, {"type": "add", "oldLine": null, "newLine": 218, "text": "        int updated = orderMapper.updateStatusIfMatch(orderNo, \"PAID\", \"REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 219, "text": "        if (updated == 0) {"}, {"type": "add", "oldLine": null, "newLine": 220, "text": "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,"}, {"type": "add", "oldLine": null, "newLine": 221, "text": "                    \"只有 PAID 状态的订单可以退款，当前状态: \" + order.getStatus());"}, {"type": "add", "oldLine": null, "newLine": 222, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 223, "text": ""}, {"type": "add", "oldLine": null, "newLine": 224, "text": "        String eventId = UUID.randomUUID().toString().replace(\"-\", \"\");"}, {"type": "add", "oldLine": null, "newLine": 225, "text": "        OrderEventMessage message = OrderEventMessage.builder()"}, {"type": "add", "oldLine": null, "newLine": 226, "text": "                .eventId(eventId)"}, {"type": "add", "oldLine": null, "newLine": 227, "text": "                .orderNo(order.getOrderNo())"}, {"type": "add", "oldLine": null, "newLine": 228, "text": "                .userId(order.getUserId())"}, {"type": "add", "oldLine": null, "newLine": 229, "text": "                .sku(order.getSku())"}, {"type": "add", "oldLine": null, "newLine": 230, "text": "                .quantity(order.getQuantity())"}, {"type": "add", "oldLine": null, "newLine": 231, "text": "                .eventType(\"ORDER_REFUNDED\")"}, {"type": "add", "oldLine": null, "newLine": 232, "text": "                .totalAmountCents(order.getTotalAmountCents())"}, {"type": "add", "oldLine": null, "newLine": 233, "text": "                .refundReason(request.getReason().trim())"}, {"type": "add", "oldLine": null, "newLine": 234, "text": "                .refundAmountCents(request.getRefundAmountCents())"}, {"type": "add", "oldLine": null, "newLine": 235, "text": "                .occurredAt(Instant.now().toString())"}, {"type": "add", "oldLine": null, "newLine": 236, "text": "                .build();"}, {"type": "add", "oldLine": null, "newLine": 237, "text": ""}, {"type": "add", "oldLine": null, "newLine": 238, "text": "        String payload;"}, {"type": "add", "oldLine": null, "newLine": 239, "text": "        try {"}, {"type": "add", "oldLine": null, "newLine": 240, "text": "            payload = objectMapper.writeValueAsString(message);"}, {"type": "add", "oldLine": null, "newLine": 241, "text": "        } catch (JsonProcessingException ex) {"}, {"type": "add", "oldLine": null, "newLine": 242, "text": "            throw new BizException(ErrorCode.INTERNAL_ERROR, \"退款审计序列化失败\");"}, {"type": "add", "oldLine": null, "newLine": 243, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 244, "text": ""}, {"type": "add", "oldLine": null, "newLine": 245, "text": "        OrderEventLog audit = new OrderEventLog();"}, {"type": "add", "oldLine": null, "newLine": 246, "text": "        audit.setEventId(eventId);"}, {"type": "add", "oldLine": null, "newLine": 247, "text": "        audit.setOrderNo(orderNo);"}, {"type": "add", "oldLine": null, "newLine": 248, "text": "        audit.setEventType(\"ORDER_REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 249, "text": "        audit.setPayload(payload);"}, {"type": "add", "oldLine": null, "newLine": 250, "text": "        audit.setConsumedAt(LocalDateTime.now());"}, {"type": "add", "oldLine": null, "newLine": 251, "text": "        orderEventLogMapper.insert(audit);"}, {"type": "add", "oldLine": null, "newLine": 252, "text": ""}, {"type": "add", "oldLine": null, "newLine": 253, "text": "        return getOrder(userId, orderNo);"}, {"type": "add", "oldLine": null, "newLine": 254, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 255, "text": ""}]}, {"id": 11, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -200,0 +256,10 @@ OrderService#getOrderTimeline", "section": "OrderService#getOrderTimeline", "symbol": "OrderService#getOrderTimeline", "oldStart": 200, "oldCount": 0, "newStart": 256, "newCount": 10, "additions": 10, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 256, "text": "    public List<OrderTimelineItem> getOrderTimeline(String userId, String orderNo) {"}, {"type": "add", "oldLine": null, "newLine": 257, "text": "        getOrder(userId, orderNo);"}, {"type": "add", "oldLine": null, "newLine": 258, "text": "        return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()"}, {"type": "add", "oldLine": null, "newLine": 259, "text": "                        .eq(OrderEventLog::getOrderNo, orderNo)"}, {"type": "add", "oldLine": null, "newLine": 260, "text": "                        .orderByAsc(OrderEventLog::getId))"}, {"type": "add", "oldLine": null, "newLine": 261, "text": "                .stream()"}, {"type": "add", "oldLine": null, "newLine": 262, "text": "                .map(this::toTimelineItem)"}, {"type": "add", "oldLine": null, "newLine": 263, "text": "                .toList();"}, {"type": "add", "oldLine": null, "newLine": 264, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 265, "text": ""}]}, {"id": 12, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -200,0 +266,25 @@ OrderService#toTimelineItem", "section": "OrderService#toTimelineItem", "symbol": "OrderService#toTimelineItem", "oldStart": 200, "oldCount": 0, "newStart": 266, "newCount": 25, "additions": 25, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 266, "text": "    private OrderTimelineItem toTimelineItem(OrderEventLog audit) {"}, {"type": "add", "oldLine": null, "newLine": 267, "text": "        OrderEventMessage payload = parsePayload(audit.getPayload());"}, {"type": "add", "oldLine": null, "newLine": 268, "text": "        String eventType = payload != null && StringUtils.hasText(payload.getEventType())"}, {"type": "add", "oldLine": null, "newLine": 269, "text": "                ? payload.getEventType() : audit.getEventType();"}, {"type": "add", "oldLine": null, "newLine": 270, "text": "        String occurredAt = payload != null && StringUtils.hasText(payload.getOccurredAt())"}, {"type": "add", "oldLine": null, "newLine": 271, "text": "                ? payload.getOccurredAt()"}, {"type": "add", "oldLine": null, "newLine": 272, "text": "                : (audit.getConsumedAt() == null ? null"}, {"type": "add", "oldLine": null, "newLine": 273, "text": "                        : audit.getConsumedAt().atZone(ZoneId.systemDefault()).toInstant().toString());"}, {"type": "add", "oldLine": null, "newLine": 274, "text": "        boolean refunded = \"ORDER_REFUNDED\".equals(eventType);"}, {"type": "add", "oldLine": null, "newLine": 275, "text": "        Long amountCents = null;"}, {"type": "add", "oldLine": null, "newLine": 276, "text": "        String reason = null;"}, {"type": "add", "oldLine": null, "newLine": 277, "text": "        if (payload != null) {"}, {"type": "add", "oldLine": null, "newLine": 278, "text": "            amountCents = refunded ? payload.getRefundAmountCents() : payload.getTotalAmountCents();"}, {"type": "add", "oldLine": null, "newLine": 279, "text": "            reason = refunded ? payload.getRefundReason() : null;"}, {"type": "add", "oldLine": null, "newLine": 280, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 281, "text": "        return OrderTimelineItem.builder()"}, {"type": "add", "oldLine": null, "newLine": 282, "text": "                .eventType(eventType)"}, {"type": "add", "oldLine": null, "newLine": 283, "text": "                .occurredAt(occurredAt)"}, {"type": "add", "oldLine": null, "newLine": 284, "text": "                // 脏 payload 降级行不回填中文摘要，直接回显事件类型，避免用列值猜测语义"}, {"type": "add", "oldLine": null, "newLine": 285, "text": "                .summary(payload == null ? eventType : summarize(eventType))"}, {"type": "add", "oldLine": null, "newLine": 286, "text": "                .amountCents(amountCents)"}, {"type": "add", "oldLine": null, "newLine": 287, "text": "                .reason(reason)"}, {"type": "add", "oldLine": null, "newLine": 288, "text": "                .build();"}, {"type": "add", "oldLine": null, "newLine": 289, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 290, "text": ""}]}, {"id": 13, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -200,0 +291,12 @@ OrderService#parsePayload", "section": "OrderService#parsePayload", "symbol": "OrderService#parsePayload", "oldStart": 200, "oldCount": 0, "newStart": 291, "newCount": 12, "additions": 12, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 291, "text": "    private OrderEventMessage parsePayload(String payload) {"}, {"type": "add", "oldLine": null, "newLine": 292, "text": "        if (!StringUtils.hasText(payload)) {"}, {"type": "add", "oldLine": null, "newLine": 293, "text": "            return null;"}, {"type": "add", "oldLine": null, "newLine": 294, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 295, "text": "        try {"}, {"type": "add", "oldLine": null, "newLine": 296, "text": "            return objectMapper.readValue(payload, OrderEventMessage.class);"}, {"type": "add", "oldLine": null, "newLine": 297, "text": "        } catch (JsonProcessingException ex) {"}, {"type": "add", "oldLine": null, "newLine": 298, "text": "            log.warn(\"Malformed order event payload, fallback to log columns: {}\", ex.getOriginalMessage());"}, {"type": "add", "oldLine": null, "newLine": 299, "text": "            return null;"}, {"type": "add", "oldLine": null, "newLine": 300, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 301, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 302, "text": ""}]}, {"id": 14, "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "header": "@@ -203,3 +303,16 @@ OrderService#summarize", "section": "OrderService#summarize", "symbol": "OrderService#summarize", "oldStart": 203, "oldCount": 3, "newStart": 303, "newCount": 16, "additions": 13, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 303, "text": "    private static String summarize(String eventType) {"}, {"type": "add", "oldLine": null, "newLine": 304, "text": "        if (eventType == null) {"}, {"type": "add", "oldLine": null, "newLine": 305, "text": "            return null;"}, {"type": "add", "oldLine": null, "newLine": 306, "text": "        }"}, {"type": "add", "oldLine": null, "newLine": 307, "text": "        return switch (eventType) {"}, {"type": "add", "oldLine": null, "newLine": 308, "text": "            case \"ORDER_CREATED\" -> \"订单已创建\";"}, {"type": "add", "oldLine": null, "newLine": 309, "text": "            case \"ORDER_PAID\" -> \"订单已支付\";"}, {"type": "add", "oldLine": null, "newLine": 310, "text": "            case \"ORDER_CANCELLED\" -> \"订单已取消\";"}, {"type": "add", "oldLine": null, "newLine": 311, "text": "            case \"ORDER_REFUNDED\" -> \"订单已退款\";"}, {"type": "add", "oldLine": null, "newLine": 312, "text": "            default -> eventType;"}, {"type": "add", "oldLine": null, "newLine": 313, "text": "        };"}, {"type": "add", "oldLine": null, "newLine": 314, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 315, "text": ""}, {"type": "ctx", "oldLine": 203, "newLine": 316, "text": "    private void publishAfterCommit(Order order, String eventType) {"}, {"type": "ctx", "oldLine": 204, "newLine": 317, "text": "        if (TransactionSynchronizationManager.isActualTransactionActive()) {"}, {"type": "ctx", "oldLine": 205, "newLine": 318, "text": "            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {"}]}]}, {"path": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "oldPath": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "status": "MODIFIED", "additions": 223, "deletions": 1, "hunks": [{"id": 15, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -7,24 +7,36 @@ import com.company.common.rpc.RiskCheckResponse;", "section": "import com.company.common.rpc.RiskCheckResponse;", "symbol": "", "oldStart": 7, "oldCount": 24, "newStart": 7, "newCount": 36, "additions": 12, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 7, "newLine": 7, "text": "import com.company.orderhub.client.PricingRiskRpcGateway;"}, {"type": "ctx", "oldLine": 8, "newLine": 8, "text": "import com.company.orderhub.config.OrderHubProperties;"}, {"type": "ctx", "oldLine": 9, "newLine": 9, "text": "import com.company.orderhub.dto.CreateOrderRequest;"}, {"type": "add", "oldLine": null, "newLine": 10, "text": "import com.company.orderhub.dto.OrderEventMessage;"}, {"type": "add", "oldLine": null, "newLine": 11, "text": "import com.company.orderhub.dto.OrderTimelineItem;"}, {"type": "add", "oldLine": null, "newLine": 12, "text": "import com.company.orderhub.dto.RefundOrderRequest;"}, {"type": "ctx", "oldLine": 10, "newLine": 13, "text": "import com.company.orderhub.entity.Order;"}, {"type": "add", "oldLine": null, "newLine": 14, "text": "import com.company.orderhub.entity.OrderEventLog;"}, {"type": "ctx", "oldLine": 11, "newLine": 15, "text": "import com.company.orderhub.entity.Product;"}, {"type": "ctx", "oldLine": 12, "newLine": 16, "text": "import com.company.orderhub.mapper.OrderEventLogMapper;"}, {"type": "ctx", "oldLine": 13, "newLine": 17, "text": "import com.company.orderhub.mapper.OrderMapper;"}, {"type": "ctx", "oldLine": 14, "newLine": 18, "text": "import com.company.orderhub.mapper.ProductMapper;"}, {"type": "ctx", "oldLine": 15, "newLine": 19, "text": "import com.company.orderhub.mq.OrderEventProducer;"}, {"type": "add", "oldLine": null, "newLine": 20, "text": "import com.fasterxml.jackson.core.JsonProcessingException;"}, {"type": "add", "oldLine": null, "newLine": 21, "text": "import com.fasterxml.jackson.databind.ObjectMapper;"}, {"type": "ctx", "oldLine": 16, "newLine": 22, "text": "import org.junit.jupiter.api.BeforeEach;"}, {"type": "ctx", "oldLine": 17, "newLine": 23, "text": "import org.junit.jupiter.api.Test;"}, {"type": "ctx", "oldLine": 18, "newLine": 24, "text": "import org.junit.jupiter.api.extension.ExtendWith;"}, {"type": "add", "oldLine": null, "newLine": 25, "text": "import org.mockito.ArgumentCaptor;"}, {"type": "ctx", "oldLine": 19, "newLine": 26, "text": "import org.mockito.Mock;"}, {"type": "ctx", "oldLine": 20, "newLine": 27, "text": "import org.mockito.junit.jupiter.MockitoExtension;"}, {"type": "ctx", "oldLine": 21, "newLine": 28, "text": ""}, {"type": "add", "oldLine": null, "newLine": 29, "text": "import java.time.LocalDateTime;"}, {"type": "add", "oldLine": null, "newLine": 30, "text": "import java.time.ZoneId;"}, {"type": "add", "oldLine": null, "newLine": 31, "text": "import java.util.List;"}, {"type": "add", "oldLine": null, "newLine": 32, "text": ""}, {"type": "ctx", "oldLine": 22, "newLine": 33, "text": "import static org.assertj.core.api.Assertions.assertThat;"}, {"type": "ctx", "oldLine": 23, "newLine": 34, "text": "import static org.assertj.core.api.Assertions.assertThatThrownBy;"}, {"type": "ctx", "oldLine": 24, "newLine": 35, "text": "import static org.mockito.ArgumentMatchers.any;"}, {"type": "ctx", "oldLine": 25, "newLine": 36, "text": "import static org.mockito.ArgumentMatchers.anyInt;"}, {"type": "ctx", "oldLine": 26, "newLine": 37, "text": "import static org.mockito.ArgumentMatchers.anyString;"}, {"type": "ctx", "oldLine": 27, "newLine": 38, "text": "import static org.mockito.ArgumentMatchers.eq;"}, {"type": "add", "oldLine": null, "newLine": 39, "text": "import static org.mockito.Mockito.mock;"}, {"type": "ctx", "oldLine": 28, "newLine": 40, "text": "import static org.mockito.Mockito.never;"}, {"type": "ctx", "oldLine": 29, "newLine": 41, "text": "import static org.mockito.Mockito.verify;"}, {"type": "ctx", "oldLine": 30, "newLine": 42, "text": "import static org.mockito.Mockito.when;"}]}, {"id": 16, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -43,6 +55,8 @@ class OrderServiceTest {", "section": "class OrderServiceTest {", "symbol": "", "oldStart": 43, "oldCount": 6, "newStart": 55, "newCount": 8, "additions": 2, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 43, "newLine": 55, "text": "    @Mock"}, {"type": "ctx", "oldLine": 44, "newLine": 56, "text": "    private OrderEventProducer orderEventProducer;"}, {"type": "ctx", "oldLine": 45, "newLine": 57, "text": ""}, {"type": "add", "oldLine": null, "newLine": 58, "text": "    private final ObjectMapper objectMapper = new ObjectMapper();"}, {"type": "add", "oldLine": null, "newLine": 59, "text": ""}, {"type": "ctx", "oldLine": 46, "newLine": 60, "text": "    private OrderService orderService;"}, {"type": "ctx", "oldLine": 47, "newLine": 61, "text": ""}, {"type": "ctx", "oldLine": 48, "newLine": 62, "text": "    @BeforeEach"}]}, {"id": 17, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -54,7 +68,8 @@ class OrderServiceTest {", "section": "class OrderServiceTest {", "symbol": "", "oldStart": 54, "oldCount": 7, "newStart": 68, "newCount": 8, "additions": 2, "deletions": 1, "lines": [{"type": "ctx", "oldLine": 54, "newLine": 68, "text": "                orderEventLogMapper,"}, {"type": "ctx", "oldLine": 55, "newLine": 69, "text": "                pricingRiskRpcGateway,"}, {"type": "ctx", "oldLine": 56, "newLine": 70, "text": "                orderEventProducer,"}, {"type": "del", "oldLine": 57, "newLine": null, "text": "                props"}, {"type": "add", "oldLine": null, "newLine": 71, "text": "                props,"}, {"type": "add", "oldLine": null, "newLine": 72, "text": "                objectMapper"}, {"type": "ctx", "oldLine": 58, "newLine": 73, "text": "        );"}, {"type": "ctx", "oldLine": 59, "newLine": 74, "text": "    }"}, {"type": "ctx", "oldLine": 60, "newLine": 75, "text": ""}]}, {"id": 18, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,3 +197,4 @@ OrderServiceTest (fields/preamble)", "section": "OrderServiceTest (fields/preamble)", "symbol": "OrderServiceTest (fields/preamble)", "oldStart": 182, "oldCount": 3, "newStart": 197, "newCount": 4, "additions": 1, "deletions": 0, "lines": [{"type": "ctx", "oldLine": 182, "newLine": 197, "text": "        verify(orderMapper).insert(any(Order.class));"}, {"type": "ctx", "oldLine": 183, "newLine": 198, "text": "        verify(orderEventProducer).publish(any(Order.class), eq(\"ORDER_CREATED\"));"}, {"type": "ctx", "oldLine": 184, "newLine": 199, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 200, "text": ""}]}, {"id": 19, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +201,14 @@ OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit", "section": "OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit", "symbol": "OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit", "oldStart": 182, "oldCount": 0, "newStart": 201, "newCount": 14, "additions": 14, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 201, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 202, "text": "    void refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit() {"}, {"type": "add", "oldLine": null, "newLine": 203, "text": "        Order refunded = paidOrder();"}, {"type": "add", "oldLine": null, "newLine": 204, "text": "        refunded.setStatus(\"REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 205, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder(), refunded);"}, {"type": "add", "oldLine": null, "newLine": 206, "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"}, {"type": "add", "oldLine": null, "newLine": 207, "text": ""}, {"type": "add", "oldLine": null, "newLine": 208, "text": "        Order result = orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"  商品破损  \", 47900L));"}, {"type": "add", "oldLine": null, "newLine": 209, "text": ""}, {"type": "add", "oldLine": null, "newLine": 210, "text": "        assertThat(result.getStatus()).isEqualTo(\"REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 211, "text": "        verify(orderMapper).updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 212, "text": "        verify(orderEventLogMapper).insert(any(OrderEventLog.class));"}, {"type": "add", "oldLine": null, "newLine": 213, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 214, "text": ""}]}, {"id": 20, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +215,13 @@ OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite", "section": "OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite", "symbol": "OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite", "oldStart": 182, "oldCount": 0, "newStart": 215, "newCount": 13, "additions": 13, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 215, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 216, "text": "    void refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite() {"}, {"type": "add", "oldLine": null, "newLine": 217, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 218, "text": ""}, {"type": "add", "oldLine": null, "newLine": 219, "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47901L)))"}, {"type": "add", "oldLine": null, "newLine": 220, "text": "                .isInstanceOf(BizException.class)"}, {"type": "add", "oldLine": null, "newLine": 221, "text": "                .extracting(\"errorCode\")"}, {"type": "add", "oldLine": null, "newLine": 222, "text": "                .isEqualTo(ErrorCode.PARAM_INVALID);"}, {"type": "add", "oldLine": null, "newLine": 223, "text": ""}, {"type": "add", "oldLine": null, "newLine": 224, "text": "        verify(orderMapper, never()).updateStatusIfMatch(any(), any(), any());"}, {"type": "add", "oldLine": null, "newLine": 225, "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"}, {"type": "add", "oldLine": null, "newLine": 226, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 227, "text": ""}]}, {"id": 21, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +228,15 @@ OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit", "section": "OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit", "symbol": "OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit", "oldStart": 182, "oldCount": 0, "newStart": 228, "newCount": 15, "additions": 15, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 228, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 229, "text": "    void refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit() {"}, {"type": "add", "oldLine": null, "newLine": 230, "text": "        Order pending = paidOrder();"}, {"type": "add", "oldLine": null, "newLine": 231, "text": "        pending.setStatus(\"PENDING_PAYMENT\");"}, {"type": "add", "oldLine": null, "newLine": 232, "text": "        when(orderMapper.selectOne(any())).thenReturn(pending);"}, {"type": "add", "oldLine": null, "newLine": 233, "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(0);"}, {"type": "add", "oldLine": null, "newLine": 234, "text": ""}, {"type": "add", "oldLine": null, "newLine": 235, "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"}, {"type": "add", "oldLine": null, "newLine": 236, "text": "                .isInstanceOf(BizException.class)"}, {"type": "add", "oldLine": null, "newLine": 237, "text": "                .extracting(\"errorCode\")"}, {"type": "add", "oldLine": null, "newLine": 238, "text": "                .isEqualTo(ErrorCode.INVALID_ORDER_STATUS);"}, {"type": "add", "oldLine": null, "newLine": 239, "text": ""}, {"type": "add", "oldLine": null, "newLine": 240, "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"}, {"type": "add", "oldLine": null, "newLine": 241, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 242, "text": ""}]}, {"id": 22, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +243,13 @@ OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite", "section": "OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite", "symbol": "OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite", "oldStart": 182, "oldCount": 0, "newStart": 243, "newCount": 13, "additions": 13, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 243, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 244, "text": "    void refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite() {"}, {"type": "add", "oldLine": null, "newLine": 245, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 246, "text": ""}, {"type": "add", "oldLine": null, "newLine": 247, "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-2\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"}, {"type": "add", "oldLine": null, "newLine": 248, "text": "                .isInstanceOf(BizException.class)"}, {"type": "add", "oldLine": null, "newLine": 249, "text": "                .extracting(\"errorCode\")"}, {"type": "add", "oldLine": null, "newLine": 250, "text": "                .isEqualTo(ErrorCode.FORBIDDEN);"}, {"type": "add", "oldLine": null, "newLine": 251, "text": ""}, {"type": "add", "oldLine": null, "newLine": 252, "text": "        verify(orderMapper, never()).updateStatusIfMatch(any(), any(), any());"}, {"type": "add", "oldLine": null, "newLine": 253, "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"}, {"type": "add", "oldLine": null, "newLine": 254, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 255, "text": ""}]}, {"id": 23, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +256,32 @@ OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects", "section": "OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects", "symbol": "OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects", "oldStart": 182, "oldCount": 0, "newStart": 256, "newCount": 32, "additions": 32, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 256, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 257, "text": "    void refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects() throws Exception {"}, {"type": "add", "oldLine": null, "newLine": 258, "text": "        Order refunded = paidOrder();"}, {"type": "add", "oldLine": null, "newLine": 259, "text": "        refunded.setStatus(\"REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 260, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder(), refunded);"}, {"type": "add", "oldLine": null, "newLine": 261, "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"}, {"type": "add", "oldLine": null, "newLine": 262, "text": ""}, {"type": "add", "oldLine": null, "newLine": 263, "text": "        orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"  商品破损  \", 47900L));"}, {"type": "add", "oldLine": null, "newLine": 264, "text": ""}, {"type": "add", "oldLine": null, "newLine": 265, "text": "        ArgumentCaptor<OrderEventLog> captor = ArgumentCaptor.forClass(OrderEventLog.class);"}, {"type": "add", "oldLine": null, "newLine": 266, "text": "        verify(orderEventLogMapper).insert(captor.capture());"}, {"type": "add", "oldLine": null, "newLine": 267, "text": "        OrderEventLog audit = captor.getValue();"}, {"type": "add", "oldLine": null, "newLine": 268, "text": "        assertThat(audit.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 269, "text": "        assertThat(audit.getEventId()).isNotBlank();"}, {"type": "add", "oldLine": null, "newLine": 270, "text": "        assertThat(audit.getOrderNo()).isEqualTo(\"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 271, "text": "        assertThat(audit.getConsumedAt()).isNotNull();"}, {"type": "add", "oldLine": null, "newLine": 272, "text": ""}, {"type": "add", "oldLine": null, "newLine": 273, "text": "        OrderEventMessage payload = objectMapper.readValue(audit.getPayload(), OrderEventMessage.class);"}, {"type": "add", "oldLine": null, "newLine": 274, "text": "        assertThat(payload.getEventId()).isEqualTo(audit.getEventId());"}, {"type": "add", "oldLine": null, "newLine": 275, "text": "        assertThat(payload.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 276, "text": "        assertThat(payload.getOrderNo()).isEqualTo(\"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 277, "text": "        assertThat(payload.getUserId()).isEqualTo(\"buyer-1\");"}, {"type": "add", "oldLine": null, "newLine": 278, "text": "        assertThat(payload.getRefundReason()).isEqualTo(\"商品破损\");"}, {"type": "add", "oldLine": null, "newLine": 279, "text": "        assertThat(payload.getRefundAmountCents()).isEqualTo(47900L);"}, {"type": "add", "oldLine": null, "newLine": 280, "text": "        assertThat(payload.getTotalAmountCents()).isEqualTo(47900L);"}, {"type": "add", "oldLine": null, "newLine": 281, "text": "        assertThat(payload.getOccurredAt()).isNotBlank();"}, {"type": "add", "oldLine": null, "newLine": 282, "text": ""}, {"type": "add", "oldLine": null, "newLine": 283, "text": "        verify(productMapper, never()).restoreStock(anyString(), anyInt());"}, {"type": "add", "oldLine": null, "newLine": 284, "text": "        verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());"}, {"type": "add", "oldLine": null, "newLine": 285, "text": "        verify(orderEventProducer, never()).publish(any(), any());"}, {"type": "add", "oldLine": null, "newLine": 286, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 287, "text": ""}]}, {"id": 24, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +288,17 @@ OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit", "section": "OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit", "symbol": "OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit", "oldStart": 182, "oldCount": 0, "newStart": 288, "newCount": 17, "additions": 17, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 288, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 289, "text": "    void refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit() throws Exception {"}, {"type": "add", "oldLine": null, "newLine": 290, "text": "        ObjectMapper brokenMapper = mock(ObjectMapper.class);"}, {"type": "add", "oldLine": null, "newLine": 291, "text": "        when(brokenMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException(\"boom\") { });"}, {"type": "add", "oldLine": null, "newLine": 292, "text": "        OrderService service = new OrderService(orderMapper, productMapper, orderEventLogMapper,"}, {"type": "add", "oldLine": null, "newLine": 293, "text": "                pricingRiskRpcGateway, orderEventProducer, new OrderHubProperties(), brokenMapper);"}, {"type": "add", "oldLine": null, "newLine": 294, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 295, "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"}, {"type": "add", "oldLine": null, "newLine": 296, "text": ""}, {"type": "add", "oldLine": null, "newLine": 297, "text": "        assertThatThrownBy(() -> service.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"}, {"type": "add", "oldLine": null, "newLine": 298, "text": "                .isInstanceOf(BizException.class)"}, {"type": "add", "oldLine": null, "newLine": 299, "text": "                .extracting(\"errorCode\")"}, {"type": "add", "oldLine": null, "newLine": 300, "text": "                .isEqualTo(ErrorCode.INTERNAL_ERROR);"}, {"type": "add", "oldLine": null, "newLine": 301, "text": ""}, {"type": "add", "oldLine": null, "newLine": 302, "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"}, {"type": "add", "oldLine": null, "newLine": 303, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 304, "text": ""}]}, {"id": 25, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +305,44 @@ OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder", "section": "OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder", "symbol": "OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder", "oldStart": 182, "oldCount": 0, "newStart": 305, "newCount": 44, "additions": 44, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 305, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 306, "text": "    void getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder() throws Exception {"}, {"type": "add", "oldLine": null, "newLine": 307, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 308, "text": "        when(orderEventLogMapper.selectList(any())).thenReturn(List.of("}, {"type": "add", "oldLine": null, "newLine": 309, "text": "                auditRow(1L, \"ORDER_CREATED\", objectMapper.writeValueAsString(OrderEventMessage.builder()"}, {"type": "add", "oldLine": null, "newLine": 310, "text": "                        .eventId(\"evt-1\")"}, {"type": "add", "oldLine": null, "newLine": 311, "text": "                        .orderNo(\"ORD-PAID-001\")"}, {"type": "add", "oldLine": null, "newLine": 312, "text": "                        .eventType(\"ORDER_CREATED\")"}, {"type": "add", "oldLine": null, "newLine": 313, "text": "                        .totalAmountCents(47900L)"}, {"type": "add", "oldLine": null, "newLine": 314, "text": "                        .occurredAt(\"2026-12-05T02:00:00Z\")"}, {"type": "add", "oldLine": null, "newLine": 315, "text": "                        .build())),"}, {"type": "add", "oldLine": null, "newLine": 316, "text": "                auditRow(2L, \"ORDER_PAID\", objectMapper.writeValueAsString(OrderEventMessage.builder()"}, {"type": "add", "oldLine": null, "newLine": 317, "text": "                        .eventId(\"evt-2\")"}, {"type": "add", "oldLine": null, "newLine": 318, "text": "                        .orderNo(\"ORD-PAID-001\")"}, {"type": "add", "oldLine": null, "newLine": 319, "text": "                        .eventType(\"ORDER_PAID\")"}, {"type": "add", "oldLine": null, "newLine": 320, "text": "                        .totalAmountCents(47900L)"}, {"type": "add", "oldLine": null, "newLine": 321, "text": "                        .occurredAt(\"2026-12-05T02:05:00Z\")"}, {"type": "add", "oldLine": null, "newLine": 322, "text": "                        .build())),"}, {"type": "add", "oldLine": null, "newLine": 323, "text": "                auditRow(3L, \"ORDER_REFUNDED\", objectMapper.writeValueAsString(OrderEventMessage.builder()"}, {"type": "add", "oldLine": null, "newLine": 324, "text": "                        .eventId(\"evt-3\")"}, {"type": "add", "oldLine": null, "newLine": 325, "text": "                        .orderNo(\"ORD-PAID-001\")"}, {"type": "add", "oldLine": null, "newLine": 326, "text": "                        .eventType(\"ORDER_REFUNDED\")"}, {"type": "add", "oldLine": null, "newLine": 327, "text": "                        .totalAmountCents(47900L)"}, {"type": "add", "oldLine": null, "newLine": 328, "text": "                        .refundReason(\"商品破损\")"}, {"type": "add", "oldLine": null, "newLine": 329, "text": "                        .refundAmountCents(47900L)"}, {"type": "add", "oldLine": null, "newLine": 330, "text": "                        .occurredAt(\"2026-12-05T02:10:00Z\")"}, {"type": "add", "oldLine": null, "newLine": 331, "text": "                        .build()))));"}, {"type": "add", "oldLine": null, "newLine": 332, "text": ""}, {"type": "add", "oldLine": null, "newLine": 333, "text": "        List<OrderTimelineItem> timeline = orderService.getOrderTimeline(\"buyer-1\", \"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 334, "text": ""}, {"type": "add", "oldLine": null, "newLine": 335, "text": "        assertThat(timeline).hasSize(3);"}, {"type": "add", "oldLine": null, "newLine": 336, "text": "        assertThat(timeline.get(0).getEventType()).isEqualTo(\"ORDER_CREATED\");"}, {"type": "add", "oldLine": null, "newLine": 337, "text": "        assertThat(timeline.get(0).getSummary()).isEqualTo(\"订单已创建\");"}, {"type": "add", "oldLine": null, "newLine": 338, "text": "        assertThat(timeline.get(0).getAmountCents()).isEqualTo(47900L);"}, {"type": "add", "oldLine": null, "newLine": 339, "text": "        assertThat(timeline.get(0).getReason()).isNull();"}, {"type": "add", "oldLine": null, "newLine": 340, "text": "        assertThat(timeline.get(1).getSummary()).isEqualTo(\"订单已支付\");"}, {"type": "add", "oldLine": null, "newLine": 341, "text": "        OrderTimelineItem latest = timeline.get(2);"}, {"type": "add", "oldLine": null, "newLine": 342, "text": "        assertThat(latest.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"}, {"type": "add", "oldLine": null, "newLine": 343, "text": "        assertThat(latest.getSummary()).isEqualTo(\"订单已退款\");"}, {"type": "add", "oldLine": null, "newLine": 344, "text": "        assertThat(latest.getReason()).isEqualTo(\"商品破损\");"}, {"type": "add", "oldLine": null, "newLine": 345, "text": "        assertThat(latest.getAmountCents()).isEqualTo(47900L);"}, {"type": "add", "oldLine": null, "newLine": 346, "text": "        assertThat(latest.getOccurredAt()).isEqualTo(\"2026-12-05T02:10:00Z\");"}, {"type": "add", "oldLine": null, "newLine": 347, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 348, "text": ""}]}, {"id": 26, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +349,19 @@ OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing", "section": "OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing", "symbol": "OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing", "oldStart": 182, "oldCount": 0, "newStart": 349, "newCount": 19, "additions": 19, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 349, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 350, "text": "    void getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing() {"}, {"type": "add", "oldLine": null, "newLine": 351, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 352, "text": "        OrderEventLog dirty = auditRow(1L, \"ORDER_PAID\", \"{not-json\");"}, {"type": "add", "oldLine": null, "newLine": 353, "text": "        dirty.setConsumedAt(LocalDateTime.of(2026, 12, 5, 12, 0, 0));"}, {"type": "add", "oldLine": null, "newLine": 354, "text": "        when(orderEventLogMapper.selectList(any())).thenReturn(List.of(dirty));"}, {"type": "add", "oldLine": null, "newLine": 355, "text": ""}, {"type": "add", "oldLine": null, "newLine": 356, "text": "        List<OrderTimelineItem> timeline = orderService.getOrderTimeline(\"buyer-1\", \"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 357, "text": ""}, {"type": "add", "oldLine": null, "newLine": 358, "text": "        assertThat(timeline).hasSize(1);"}, {"type": "add", "oldLine": null, "newLine": 359, "text": "        OrderTimelineItem item = timeline.get(0);"}, {"type": "add", "oldLine": null, "newLine": 360, "text": "        assertThat(item.getEventType()).isEqualTo(\"ORDER_PAID\");"}, {"type": "add", "oldLine": null, "newLine": 361, "text": "        assertThat(item.getSummary()).isEqualTo(\"ORDER_PAID\");"}, {"type": "add", "oldLine": null, "newLine": 362, "text": "        assertThat(item.getOccurredAt()).isEqualTo("}, {"type": "add", "oldLine": null, "newLine": 363, "text": "                LocalDateTime.of(2026, 12, 5, 12, 0, 0).atZone(ZoneId.systemDefault()).toInstant().toString());"}, {"type": "add", "oldLine": null, "newLine": 364, "text": "        assertThat(item.getAmountCents()).isNull();"}, {"type": "add", "oldLine": null, "newLine": 365, "text": "        assertThat(item.getReason()).isNull();"}, {"type": "add", "oldLine": null, "newLine": 366, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 367, "text": ""}]}, {"id": 27, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +368,12 @@ OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents", "section": "OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents", "symbol": "OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents", "oldStart": 182, "oldCount": 0, "newStart": 368, "newCount": 12, "additions": 12, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 368, "text": "    @Test"}, {"type": "add", "oldLine": null, "newLine": 369, "text": "    void getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents() {"}, {"type": "add", "oldLine": null, "newLine": 370, "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"}, {"type": "add", "oldLine": null, "newLine": 371, "text": ""}, {"type": "add", "oldLine": null, "newLine": 372, "text": "        assertThatThrownBy(() -> orderService.getOrderTimeline(\"buyer-2\", \"ORD-PAID-001\"))"}, {"type": "add", "oldLine": null, "newLine": 373, "text": "                .isInstanceOf(BizException.class)"}, {"type": "add", "oldLine": null, "newLine": 374, "text": "                .extracting(\"errorCode\")"}, {"type": "add", "oldLine": null, "newLine": 375, "text": "                .isEqualTo(ErrorCode.FORBIDDEN);"}, {"type": "add", "oldLine": null, "newLine": 376, "text": ""}, {"type": "add", "oldLine": null, "newLine": 377, "text": "        verify(orderEventLogMapper, never()).selectList(any());"}, {"type": "add", "oldLine": null, "newLine": 378, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 379, "text": ""}]}, {"id": 28, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +380,11 @@ OrderServiceTest#paidOrder", "section": "OrderServiceTest#paidOrder", "symbol": "OrderServiceTest#paidOrder", "oldStart": 182, "oldCount": 0, "newStart": 380, "newCount": 11, "additions": 11, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 380, "text": "    private static Order paidOrder() {"}, {"type": "add", "oldLine": null, "newLine": 381, "text": "        Order order = new Order();"}, {"type": "add", "oldLine": null, "newLine": 382, "text": "        order.setOrderNo(\"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 383, "text": "        order.setUserId(\"buyer-1\");"}, {"type": "add", "oldLine": null, "newLine": 384, "text": "        order.setSku(\"SKU-1001\");"}, {"type": "add", "oldLine": null, "newLine": 385, "text": "        order.setQuantity(1);"}, {"type": "add", "oldLine": null, "newLine": 386, "text": "        order.setTotalAmountCents(47900L);"}, {"type": "add", "oldLine": null, "newLine": 387, "text": "        order.setStatus(\"PAID\");"}, {"type": "add", "oldLine": null, "newLine": 388, "text": "        return order;"}, {"type": "add", "oldLine": null, "newLine": 389, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 390, "text": ""}]}, {"id": 29, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -182,0 +391,7 @@ OrderServiceTest#refundRequest", "section": "OrderServiceTest#refundRequest", "symbol": "OrderServiceTest#refundRequest", "oldStart": 182, "oldCount": 0, "newStart": 391, "newCount": 7, "additions": 7, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 391, "text": "    private static RefundOrderRequest refundRequest(String reason, Long refundAmountCents) {"}, {"type": "add", "oldLine": null, "newLine": 392, "text": "        RefundOrderRequest request = new RefundOrderRequest();"}, {"type": "add", "oldLine": null, "newLine": 393, "text": "        request.setReason(reason);"}, {"type": "add", "oldLine": null, "newLine": 394, "text": "        request.setRefundAmountCents(refundAmountCents);"}, {"type": "add", "oldLine": null, "newLine": 395, "text": "        return request;"}, {"type": "add", "oldLine": null, "newLine": 396, "text": "    }"}, {"type": "add", "oldLine": null, "newLine": 397, "text": ""}]}, {"id": 30, "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "header": "@@ -185,1 +398,10 @@ OrderServiceTest#auditRow", "section": "OrderServiceTest#auditRow", "symbol": "OrderServiceTest#auditRow", "oldStart": 185, "oldCount": 1, "newStart": 398, "newCount": 10, "additions": 9, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 398, "text": "    private static OrderEventLog auditRow(long id, String eventType, String payload) {"}, {"type": "add", "oldLine": null, "newLine": 399, "text": "        OrderEventLog row = new OrderEventLog();"}, {"type": "add", "oldLine": null, "newLine": 400, "text": "        row.setId(id);"}, {"type": "add", "oldLine": null, "newLine": 401, "text": "        row.setEventId(\"evt-\" + id);"}, {"type": "add", "oldLine": null, "newLine": 402, "text": "        row.setOrderNo(\"ORD-PAID-001\");"}, {"type": "add", "oldLine": null, "newLine": 403, "text": "        row.setEventType(eventType);"}, {"type": "add", "oldLine": null, "newLine": 404, "text": "        row.setPayload(payload);"}, {"type": "add", "oldLine": null, "newLine": 405, "text": "        return row;"}, {"type": "add", "oldLine": null, "newLine": 406, "text": "    }"}, {"type": "ctx", "oldLine": 185, "newLine": 407, "text": "}"}]}]}, {"path": "order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java", "oldPath": null, "status": "ADDED", "additions": 18, "deletions": 0, "hunks": [{"id": 31, "file": "order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java", "header": "@@ -0,0 +1,18 @@ (new file)", "section": "(new file)", "symbol": "", "oldStart": 0, "oldCount": 0, "newStart": 1, "newCount": 18, "additions": 18, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 1, "text": "package com.company.orderhub.dto;"}, {"type": "add", "oldLine": null, "newLine": 2, "text": ""}, {"type": "add", "oldLine": null, "newLine": 3, "text": "import lombok.AllArgsConstructor;"}, {"type": "add", "oldLine": null, "newLine": 4, "text": "import lombok.Builder;"}, {"type": "add", "oldLine": null, "newLine": 5, "text": "import lombok.Data;"}, {"type": "add", "oldLine": null, "newLine": 6, "text": "import lombok.NoArgsConstructor;"}, {"type": "add", "oldLine": null, "newLine": 7, "text": ""}, {"type": "add", "oldLine": null, "newLine": 8, "text": "@Data"}, {"type": "add", "oldLine": null, "newLine": 9, "text": "@Builder"}, {"type": "add", "oldLine": null, "newLine": 10, "text": "@NoArgsConstructor"}, {"type": "add", "oldLine": null, "newLine": 11, "text": "@AllArgsConstructor"}, {"type": "add", "oldLine": null, "newLine": 12, "text": "public class OrderTimelineItem {"}, {"type": "add", "oldLine": null, "newLine": 13, "text": "    private String eventType;"}, {"type": "add", "oldLine": null, "newLine": 14, "text": "    private String occurredAt;"}, {"type": "add", "oldLine": null, "newLine": 15, "text": "    private String summary;"}, {"type": "add", "oldLine": null, "newLine": 16, "text": "    private Long amountCents;"}, {"type": "add", "oldLine": null, "newLine": 17, "text": "    private String reason;"}, {"type": "add", "oldLine": null, "newLine": 18, "text": "}"}]}]}, {"path": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java", "oldPath": null, "status": "ADDED", "additions": 19, "deletions": 0, "hunks": [{"id": 32, "file": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java", "header": "@@ -0,0 +1,19 @@ (new file)", "section": "(new file)", "symbol": "", "oldStart": 0, "oldCount": 0, "newStart": 1, "newCount": 19, "additions": 19, "deletions": 0, "lines": [{"type": "add", "oldLine": null, "newLine": 1, "text": "package com.company.orderhub.dto;"}, {"type": "add", "oldLine": null, "newLine": 2, "text": ""}, {"type": "add", "oldLine": null, "newLine": 3, "text": "import jakarta.validation.constraints.Min;"}, {"type": "add", "oldLine": null, "newLine": 4, "text": "import jakarta.validation.constraints.NotBlank;"}, {"type": "add", "oldLine": null, "newLine": 5, "text": "import jakarta.validation.constraints.NotNull;"}, {"type": "add", "oldLine": null, "newLine": 6, "text": "import jakarta.validation.constraints.Size;"}, {"type": "add", "oldLine": null, "newLine": 7, "text": "import lombok.Data;"}, {"type": "add", "oldLine": null, "newLine": 8, "text": ""}, {"type": "add", "oldLine": null, "newLine": 9, "text": "@Data"}, {"type": "add", "oldLine": null, "newLine": 10, "text": "public class RefundOrderRequest {"}, {"type": "add", "oldLine": null, "newLine": 11, "text": ""}, {"type": "add", "oldLine": null, "newLine": 12, "text": "    @NotBlank(message = \"退款原因不能为空\")"}, {"type": "add", "oldLine": null, "newLine": 13, "text": "    @Size(max = 120, message = \"退款原因不能超过 120 个字符\")"}, {"type": "add", "oldLine": null, "newLine": 14, "text": "    private String reason;"}, {"type": "add", "oldLine": null, "newLine": 15, "text": ""}, {"type": "add", "oldLine": null, "newLine": 16, "text": "    @NotNull(message = \"退款金额不能为空\")"}, {"type": "add", "oldLine": null, "newLine": 17, "text": "    @Min(value = 1, message = \"退款金额必须大于 0\")"}, {"type": "add", "oldLine": null, "newLine": 18, "text": "    private Long refundAmountCents;"}, {"type": "add", "oldLine": null, "newLine": 19, "text": "}"}]}]}], "aiComments": [{"id": "F-1", "severity": "P2", "ruleRef": "java-backend-pitfalls #1 异常与可观测性", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 242, "title": "审计序列化失败丢失异常根因，500 无线索", "reason": "catch JsonProcessingException 后抛出的 BizException 未携带 cause 也未记录日志，而 GlobalExceptionHandler 对 BizException 分支不打日志，导致线上出现「退款审计序列化失败」时完全无法定位失败字段/原因（仅影响可观测性，响应码与回滚行为均正确，故维持 P2）。", "suggestion": "改为 throw new BizException(ErrorCode.INTERNAL_ERROR, \"退款审计序列化失败: \" + ex.getOriginalMessage())，或在 catch 内 log.error(\"Refund audit serialization failed: orderNo={}\", orderNo, ex) 后再抛。", "fixedInLoop": false}, {"id": "F-2", "severity": "P2", "ruleRef": "java-backend-pitfalls #3 并发与幂等（错误文案准确性）", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 221, "title": "并发退款失败文案回显的是更新前旧状态", "reason": "order.getStatus() 来自条件更新前的一次查询；并发重复退款时第二笔请求读到 PAID，报错却写成「当前状态: PAID」，与 409 语义自相矛盾，排查时容易误判。该写法与既有 payOrder/cancelOrder 保持一致，故为 P2。", "suggestion": "文案改为「订单不处于可退款状态（期望 PAID，可能已被并发退款）: 当前读到的状态=xxx」，或在影响行数为 0 时重查一次状态再拼文案。", "fixedInLoop": false}, {"id": "F-3", "severity": "P2", "ruleRef": "CONSTITUTION.md §4 异常分支与边界覆盖", "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "line": 306, "title": "时间线 occurredAt / eventType 的回退分支缺单测", "reason": "结构化用例三行 payload 均显式带 occurredAt、且 auditRow 未设置 consumedAt，因此「payload 解析成功但 occurredAt 为空 -> 回退 consumed_at」与「payload.eventType 空 -> 回退列 event_type」两条分支无断言覆盖（AC-7 仅覆盖解析失败场景）。", "suggestion": "新增一条用例：payload 为合法 JSON 但 occurredAt/eventType 为 null，审计行 consumedAt 非空，断言 occurredAt 由 consumed_at 换算得到、eventType 取列值、summary 走 summarize(列值)。", "fixedInLoop": false}]}</script>
+<script>
+(function () {
+  const DATA = JSON.parse(document.getElementById("review-payload").textContent);
+  const STORAGE_KEY = "reviewdeck_local_v2::" + (DATA.meta.changeDir || DATA.meta.title) + "::r" + (DATA.meta.round || 1);
+
+  const defaultState = {
+    viewMode: "unified",
+    theme: "light",
+    activeTab: "overview",
+    findingFilter: "ALL",
+    coreOnly: false,
+    reviewedGroups: {},
+    aiDecisions: {},
+    humanComments: [],
+    globalNote: ""
+  };
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        return Object.assign({}, defaultState, JSON.parse(raw));
+      }
+    } catch (_) {}
+    const st = JSON.parse(JSON.stringify(defaultState));
+    for (const c of DATA.aiComments) {
+      if (!c.fixedInLoop && (c.severity === "P0" || c.severity === "P1")) {
+        st.aiDecisions[c.id] = { status: "accepted", note: "" };
+      } else {
+        st.aiDecisions[c.id] = { status: "pending", note: "" };
+      }
+    }
+    return st;
+  }
+
+  let STATE = loadState();
+  function saveState() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch (_) {}
+    updateCartBadge();
+  }
+
+  const hunkById = {};
+  const fileByPath = {};
+  const hunkToGroupId = {};
+  for (const f of DATA.files) {
+    fileByPath[f.path] = f;
+    for (const h of f.hunks) {
+      hunkById[h.id] = Object.assign({}, h, { fileStatus: f.status });
+    }
+  }
+  for (const g of DATA.groups) {
+    for (const hid of g.hunkIds) {
+      hunkToGroupId[hid] = g.id;
+    }
+  }
+
+  function resolveCommentGroupId(filePath, lineNum) {
+    const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    const f = fileByPath[norm];
+    if (!f || !f.hunks || !f.hunks.length) return null;
+    if (lineNum && lineNum > 0) {
+      for (const h of f.hunks) {
+        if (h.lines && h.lines.some(l => l.newLine === lineNum)) {
+          return hunkToGroupId[h.id] || null;
+        }
+        const end = h.newStart + Math.max(h.newCount - 1, 0);
+        if (lineNum >= h.newStart && lineNum <= end) {
+          return hunkToGroupId[h.id] || null;
+        }
+      }
+      let nearest = f.hunks[0];
+      let bestDist = Math.abs(nearest.newStart - lineNum);
+      for (const h of f.hunks) {
+        const dist = Math.min(
+          Math.abs(h.newStart - lineNum),
+          Math.abs(h.newStart + Math.max(h.newCount - 1, 0) - lineNum)
+        );
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = h;
+        }
+      }
+      return hunkToGroupId[nearest.id] || null;
+    }
+    return hunkToGroupId[f.hunks[0].id] || null;
+  }
+
+  function groupDisplayTitle(gid) {
+    const idx = DATA.groups.findIndex(g => g.id === gid);
+    if (idx < 0) return "未分组";
+    return (idx + 1) + ". " + DATA.groups[idx].title;
+  }
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  const TOKEN_RE = /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b(?:package|import|public|private|protected|class|interface|enum|record|extends|implements|static|final|void|return|if|else|for|while|switch|case|default|try|catch|finally|throw|throws|new|this|super|boolean|int|long|double|float|byte|short|char|true|false|null|var|SELECT|FROM|WHERE|UPDATE|SET|INSERT|INTO|VALUES|DELETE|AND|OR|LIMIT|ORDER|BY|GROUP|AS)\b|\b\d+(?:\.\d+)?[LlFfDd]?\b)/gm;
+  function highlightCode(text) {
+    const raw = String(text == null ? "" : text);
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("--")) {
+      return '<span class="tok-cmt">' + esc(raw) + '</span>';
+    }
+    let out = "";
+    let last = 0;
+    TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = TOKEN_RE.exec(raw)) !== null) {
+      if (m.index > last) out += esc(raw.slice(last, m.index));
+      const tok = m[0];
+      let cls = "tok-kw";
+      if (tok.startsWith("//") || tok.startsWith("/*")) cls = "tok-cmt";
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = "tok-str";
+      else if (tok.startsWith("@")) cls = "tok-ann";
+      else if (/^\d/.test(tok)) cls = "tok-num";
+      out += '<span class="' + cls + '">' + esc(tok) + '</span>';
+      last = TOKEN_RE.lastIndex;
+    }
+    if (last < raw.length) out += esc(raw.slice(last));
+    return out;
+  }
+
+  function riskBadge(risk) {
+    const r = String(risk || "medium").toLowerCase();
+    if (r === "high" || r === "高") return '<span class="badge b-high">高风险</span>';
+    if (r === "low" || r === "低") return '<span class="badge b-low">低风险</span>';
+    return '<span class="badge b-medium">中风险</span>';
+  }
+
+  function kindBadge(kind) {
+    const k = String(kind || "feature").toLowerCase();
+    if (k === "impact") return '<span class="badge b-warn">存量影响</span>';
+    if (k === "shared") return '<span class="badge b-muted">共享契约</span>';
+    if (k === "tests") return '<span class="badge b-pass">测试验证</span>';
+    return '<span class="badge b-info">业务功能</span>';
+  }
+
+  function roleBadge(roleInfo, fpath) {
+    if (roleInfo && roleInfo.label) {
+      const r = roleInfo.role || "core";
+      const cls = r === "core" ? "b-high" : r === "entry" ? "b-purple" : r === "impact" ? "b-warn"
+        : r === "sql" ? "b-warn" : r === "test" ? "b-pass" : "b-muted";
+      return `<span class="badge ${cls}">${esc(roleInfo.label)}</span>`;
+    }
+    // 未显式声明时按 Java 路径自动推断角色
+    const p = String(fpath || "").toLowerCase();
+    if (p.includes("/test/") || p.endsWith("test.java")) return '<span class="badge b-pass">单测</span>';
+    if (p.includes("/controller/")) return '<span class="badge b-purple">入口</span>';
+    if (p.includes("/service/")) return '<span class="badge b-high">核心逻辑</span>';
+    if (p.includes("/mapper/") || p.endsWith(".xml") || p.endsWith(".sql")) return '<span class="badge b-warn">SQL/数据</span>';
+    if (p.includes("/dto/") || p.includes("/entity/")) return '<span class="badge b-muted">DTO/模型</span>';
+    return '<span class="badge b-muted">改动</span>';
+  }
+
+  function isBoilerplateRole(roleInfo, fpath) {
+    if (roleInfo && typeof roleInfo.defaultCollapsed === "boolean") {
+      return roleInfo.defaultCollapsed;
+    }
+    if (roleInfo && (roleInfo.role === "dto" || roleInfo.role === "shared")) return true;
+    const p = String(fpath || "").toLowerCase();
+    return p.includes("/dto/") || p.includes("/entity/");
+  }
+
+  function sevBadge(sev) {
+    if (sev === "P0") return '<span class="badge b-block">P0 阻断</span>';
+    if (sev === "P1") return '<span class="badge b-warn">P1 高风险</span>';
+    return '<span class="badge b-info">P2 建议</span>';
+  }
+
+  function countActionableItems() {
+    let n = 0;
+    for (const c of DATA.aiComments) {
+      const d = STATE.aiDecisions[c.id];
+      if (d && d.status === "accepted") n++;
+    }
+    n += STATE.humanComments.length;
+    if ((STATE.globalNote || "").trim()) n++;
+    return n;
+  }
+
+  function updateCartBadge() {
+    document.getElementById("cartCount").textContent = String(countActionableItems());
+  }
+
+  function renderTopbar() {
+    document.documentElement.setAttribute("data-theme", STATE.theme);
+    document.getElementById("topTitle").textContent = DATA.meta.title || "Java Spec CR 审阅台";
+    document.getElementById("topMeta").textContent =
+      [DATA.meta.repo, DATA.meta.branch, DATA.meta.headCommit, DATA.meta.changeDir, "Round " + DATA.meta.round]
+        .filter(Boolean).join(" · ");
+
+    const v = DATA.meta.verdict || "PASS";
+    const vb = document.getElementById("verdictBadge");
+    vb.textContent = "结论: " + v;
+    vb.className = "badge " + (v === "PASS" ? "b-pass" : v === "BLOCKED" ? "b-block" : "b-warn");
+
+    const st = DATA.stats || {};
+    document.getElementById("statsBadge").textContent =
+      (st.files || 0) + " 文件 · +" + (st.additions || 0) + " / -" + (st.deletions || 0);
+    document.getElementById("btnViewMode").textContent =
+      "视图：" + (STATE.viewMode === "unified" ? "Unified" : "Split 双栏");
+    updateCartBadge();
+  }
+
+  function renderSidebar() {
+    const sb = document.getElementById("sidebar");
+    const p0 = DATA.aiComments.filter(c => c.severity === "P0" && !c.fixedInLoop).length;
+    const p1 = DATA.aiComments.filter(c => c.severity === "P1" && !c.fixedInLoop).length;
+    const p2 = DATA.aiComments.filter(c => c.severity === "P2" && !c.fixedInLoop).length;
+
+    let html = '<div class="nav-section-title">一页拍板总览（Go / No-Go）</div>';
+    html += `
+      <div class="nav-item ${STATE.activeTab === "overview" ? "active" : ""}" data-tab="overview">
+        <div class="nav-item-main">
+          <div class="nav-item-title">总览 · 失败模式 · 影响面 · 规范</div>
+          <div class="nav-item-sub">
+            <span>P0:${p0} P1:${p1} P2:${p2}</span>
+            <span>失败模式:${DATA.failureModes.length}</span>
+            <span>影响面:${DATA.impactAnalysis.length}</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    html += '<div class="nav-section-title">代码审阅分组（按功能 / 影响面）</div>';
+    if (!DATA.groups.length) {
+      html += '<div class="empty-tip" style="padding:8px;">当前工作区暂无代码 Diff</div>';
+    }
+    DATA.groups.forEach((g, idx) => {
+      const filesSet = new Set(g.hunkIds.map(id => hunkById[id] && hunkById[id].file).filter(Boolean));
+      const gAis = DATA.aiComments.filter(c => !c.fixedInLoop && resolveCommentGroupId(c.file, c.line) === g.id);
+      const gp0 = gAis.filter(c => c.severity === "P0").length;
+      const gp1 = gAis.filter(c => c.severity === "P1").length;
+      const gp2 = gAis.filter(c => c.severity === "P2").length;
+      const gHuman = STATE.humanComments.filter(h => resolveCommentGroupId(h.file, h.line) === g.id).length;
+      const sevTags = [
+        gp0 ? '<span class="badge b-block" style="padding:0 6px;font-size:11px;">P0:' + gp0 + '</span>' : '',
+        gp1 ? '<span class="badge b-warn" style="padding:0 6px;font-size:11px;">P1:' + gp1 + '</span>' : '',
+        gp2 ? '<span class="badge b-info" style="padding:0 6px;font-size:11px;">P2:' + gp2 + '</span>' : '',
+        gHuman ? '<span class="badge b-muted" style="padding:0 6px;font-size:11px;">人工:' + gHuman + '</span>' : ''
+      ].filter(Boolean).join("");
+      const checked = !!STATE.reviewedGroups[g.id];
+      const active = STATE.activeTab === "group:" + g.id;
+      html += `
+        <div class="nav-item ${active ? "active" : ""}" data-tab="group:${esc(g.id)}">
+          <div class="nav-item-main">
+            <div class="nav-item-title">${idx + 1}. ${esc(g.title)}</div>
+            <div class="nav-item-sub">
+              ${kindBadge(g.kind)}
+              ${riskBadge(g.risk)}
+              <span>${filesSet.size} 文件</span>
+              ${sevTags}
+            </div>
+          </div>
+          <input type="checkbox" class="nav-check" data-check-group="${esc(g.id)}" ${checked ? "checked" : ""} title="标记该组已审阅" />
+        </div>
+      `;
+    });
+
+    sb.innerHTML = html;
+    sb.querySelectorAll(".nav-item").forEach(el => {
+      el.addEventListener("click", (e) => {
+        if (e.target.classList.contains("nav-check")) return;
+        STATE.activeTab = el.getAttribute("data-tab");
+        saveState();
+        renderAll();
+      });
+    });
+    sb.querySelectorAll(".nav-check").forEach(chk => {
+      chk.addEventListener("change", () => {
+        const gid = chk.getAttribute("data-check-group");
+        STATE.reviewedGroups[gid] = chk.checked;
+        saveState();
+      });
+    });
+  }
+
+  function jumpToLocation(filePath, lineNum) {
+    const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    const targetGroupId = resolveCommentGroupId(norm, lineNum);
+    if (!targetGroupId) {
+      toast("未在本次 Diff 中找到位置: " + norm + (lineNum ? ":" + lineNum : ""));
+      return;
+    }
+    STATE.activeTab = "group:" + targetGroupId;
+    saveState();
+    renderAll();
+
+    setTimeout(() => {
+      // 确保目标文件卡片处于展开状态
+      const card = document.querySelector(`[data-file-card="${CSS.escape(norm)}"]`);
+      if (card) {
+        const body = card.querySelector(".file-body");
+        if (body) body.style.display = "";
+      }
+      const sel = lineNum
+        ? `[data-file="${CSS.escape(norm)}"][data-line="${lineNum}"]`
+        : `[data-file-card="${CSS.escape(norm)}"]`;
+      const target = document.querySelector(sel) || card;
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.classList.add("flash");
+        setTimeout(() => target.classList.remove("flash"), 1400);
+      }
+    }, 60);
+  }
+
+  function bindLocationLinks(root) {
+    root.querySelectorAll("[data-jump-file]").forEach(el => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        jumpToLocation(el.getAttribute("data-jump-file"), Number(el.getAttribute("data-jump-line") || 0));
+      });
+    });
+  }
+
+  function renderOverview() {
+    const m = DATA.meta;
+    const gates = m.gates || {};
+    const rulePass = DATA.ruleLedger.filter(r => String(r.status || "").includes("合规") || r.status === "PASS").length;
+    const ruleFail = DATA.ruleLedger.filter(r => String(r.status || "").includes("违规") || r.status === "FAIL").length;
+    const p0 = DATA.aiComments.filter(c => c.severity === "P0" && !c.fixedInLoop).length;
+    const p1 = DATA.aiComments.filter(c => c.severity === "P1" && !c.fixedInLoop).length;
+    const p2 = DATA.aiComments.filter(c => c.severity === "P2" && !c.fixedInLoop).length;
+    const fmOk = DATA.failureModes.filter(f => String(f.status || "").includes("✅") || f.status === "PASS").length;
+
+    let html = `
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">编译 / 单测门禁</div>
+          <div class="kpi-val">${esc(gates.tests || "已执行")}</div>
+          <div class="kpi-sub">编译：${esc(gates.compile || "✅")} · 静态：${esc(gates.staticAnalysis || "—")}</div>
+        </div>
+        <div class="kpi clickable" data-scroll-card="findingsIndexCard">
+          <div class="kpi-label">AI 审查发现（点击查看）</div>
+          <div class="kpi-val">P0:${p0} · P1:${p1} · P2:${p2}</div>
+          <div class="kpi-sub">去 AI 味审计：${esc(m.slopAudit || "通过")}</div>
+        </div>
+        <div class="kpi clickable" data-scroll-card="failureModesCard">
+          <div class="kpi-label">失败模式防御（点击查看）</div>
+          <div class="kpi-val">${fmOk} / ${DATA.failureModes.length} 项已覆盖</div>
+          <div class="kpi-sub">并发 / 越权 / 回滚 / 脏数据兜底</div>
+        </div>
+        <div class="kpi clickable" data-scroll-card="impactCard">
+          <div class="kpi-label">存量影响面（点击查看）</div>
+          <div class="kpi-val">${DATA.impactAnalysis.length} 处存量关联</div>
+          <div class="kpi-sub">规范合规：${rulePass}/${DATA.ruleLedger.length}${ruleFail ? '（违规 ' + ruleFail + '）' : ''}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>1. 一页评审摘要</h2>
+        <p style="margin:0 0 8px;">${esc(m.summary || "暂无摘要")}</p>
+        ${m.loopHistory ? '<div class="meta-sub">自动回环记录：' + esc(m.loopHistory) + '</div>' : ''}
+      </div>
+    `;
+
+    // 2. 失败模式表（老 Reviewer 视角：出问题会怎样）
+    html += '<div class="card" id="failureModesCard"><h2>2. 失败模式表（出问题会怎样？）</h2>';
+    if (!DATA.failureModes.length) {
+      html += '<div class="empty-tip">未提供失败模式分析。</div>';
+    } else {
+      html += '<table><thead><tr><th style="width:180px;">故障 / 异常场景</th><th>预期系统行为（状态码 / 回滚 / 副作用）</th><th style="width:270px;">保障机制与证据</th><th style="width:92px;">状态</th></tr></thead><tbody>';
+      for (const fm of DATA.failureModes) {
+        const evLoc = fm.file
+          ? `<a class="loc-link" data-jump-file="${esc(fm.file)}" data-jump-line="${fm.line || 0}">${esc(fm.file.split("/").slice(-1)[0])}${fm.line ? ":L" + fm.line : ""}</a> `
+          : "";
+        html += `<tr>
+          <td><strong>${esc(fm.scenario)}</strong></td>
+          <td>${esc(fm.expected)}</td>
+          <td>${evLoc}${esc(fm.evidence)}</td>
+          <td>${esc(fm.status)}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+
+    // 3. AI 审查发现索引
+    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+    const fFilter = STATE.findingFilter || "ALL";
+    const filteredAis = fFilter === "ALL" ? activeAis : activeAis.filter(c => c.severity === fFilter);
+    html += `
+      <div class="card" id="findingsIndexCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h2 style="margin:0;">3. AI 审查发现索引（Findings Index）</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
+            <button class="btn btn-sm ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>
+            <button class="btn btn-sm ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>
+            <button class="btn btn-sm ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>
+          </div>
+        </div>
+    `;
+    if (!activeAis.length) {
+      html += '<div class="empty-tip">本轮评审未发现未决问题（P0=0 / P1=0 / P2=0）。</div>';
+    } else if (!filteredAis.length) {
+      html += `<div class="empty-tip">当前筛选条件（${esc(fFilter)}）下无发现项。</div>`;
+    } else {
+      html += '<table><thead><tr><th style="width:86px;">级别</th><th style="width:230px;">位置 / 所属分组</th><th>问题与建议</th><th style="width:84px;">状态</th><th style="width:162px;">快捷操作</th></tr></thead><tbody>';
+      for (const c of filteredAis) {
+        const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
+        const stBadge = dec.status === "accepted"
+          ? '<span class="badge b-pass">已采纳</span>'
+          : dec.status === "rejected"
+            ? '<span class="badge b-muted">已忽略</span>'
+            : '<span class="badge b-warn">待决定</span>';
+        const gid = resolveCommentGroupId(c.file, c.line);
+        const shortFile = c.file.split("/").slice(-1)[0] || c.file;
+        html += `<tr>
+          <td>${sevBadge(c.severity)}</td>
+          <td>
+            <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}" title="${esc(c.file)}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
+            <div class="meta-sub" style="margin-top:3px;">${esc(groupDisplayTitle(gid))}</div>
+          </td>
+          <td>
+            <div><strong>${esc(c.title)}</strong> ${c.ruleRef ? '<span class="badge b-muted" style="font-size:11px;">' + esc(c.ruleRef) + '</span>' : ''}</div>
+            <div style="color:var(--muted);font-size:12px;margin-top:3px;">${esc(c.reason)}</div>
+          </td>
+          <td>${stBadge}</td>
+          <td>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button class="btn btn-sm ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">采纳</button>
+              <button class="btn btn-sm" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
+              <button class="btn btn-sm" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">跳转</button>
+            </div>
+          </td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+
+    // 4. 存量影响面与回归涟漪（Blast Radius）
+    html += '<div class="card" id="impactCard"><h2>4. 存量影响面与回归涟漪（Blast Radius）</h2>';
+    if (!DATA.impactAnalysis.length) {
+      html += '<div class="empty-tip">本次改动未触及既有共享契约或存量核心方法（纯增量改动）。</div>';
+    } else {
+      html += '<table><thead><tr><th style="width:220px;">被改动存量组件</th><th>波及的现有调用方 / 业务链路</th><th style="width:130px;">向后兼容性</th><th style="width:170px;">回归验证状态</th></tr></thead><tbody>';
+      for (const im of DATA.impactAnalysis) {
+        const loc = im.file
+          ? `<a class="loc-link" data-jump-file="${esc(im.file)}" data-jump-line="${im.line || 0}">${esc(im.component || im.file.split("/").slice(-1)[0])}${im.line ? ":L" + im.line : ""}</a>`
+          : `<strong>${esc(im.component)}</strong>`;
+        html += `<tr>
+          <td>${loc}<div style="margin-top:4px;">${riskBadge(im.risk)}</div></td>
+          <td>${esc(im.affectedCallers)}</td>
+          <td>${esc(im.compatibility)}</td>
+          <td>${esc(im.regressionCheck)}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+
+    // 5. Focus Points
+    html += '<div class="card"><h2>5. 重点人工复核清单（Focus Points）</h2>';
+    if (!DATA.focusPoints.length) {
+      html += '<div class="empty-tip">暂无额外高风险人工核查点。</div>';
+    } else {
+      html += '<ol class="focus-list">';
+      for (const fp of DATA.focusPoints) {
+        const locHtml = fp.file
+          ? `<a class="loc-link" data-jump-file="${esc(fp.file)}" data-jump-line="${fp.line || 0}">${esc(fp.file.split("/").slice(-1)[0])}${fp.line ? ":L" + fp.line : ""}</a> `
+          : "";
+        html += `<li>${locHtml}<strong>${esc(fp.topic || "")}</strong>：${esc(fp.reason || "")}</li>`;
+      }
+      html += '</ol>';
+    }
+    html += '</div>';
+
+    // 6. Spec AC Matrix
+    html += '<div class="card"><h2>6. Spec 验收标准达成矩阵</h2>';
+    if (!DATA.acMatrix.length) {
+      html += '<div class="empty-tip">未提供 AC 矩阵。</div>';
+    } else {
+      html += '<table><thead><tr><th>AC</th><th>验收标准</th><th>实现落点</th><th>验证单测</th><th>状态</th></tr></thead><tbody>';
+      for (const ac of DATA.acMatrix) {
+        html += `<tr>
+          <td><strong>${esc(ac.id)}</strong></td>
+          <td>${esc(ac.summary)}</td>
+          <td style="font-family:var(--font-mono);font-size:12px;">${esc(ac.impl)}</td>
+          <td style="font-family:var(--font-mono);font-size:12px;">${esc(ac.test)}</td>
+          <td>${esc(ac.status)}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+
+    // 7. Rule Compliance Ledger
+    html += '<div class="card"><h2>7. 团队规范合规核对表</h2>';
+    if (DATA.ruleSources.length) {
+      html += '<div class="meta-sub" style="margin-bottom:8px;">已加载规范源：' + esc(DATA.ruleSources.join(" · ")) + '</div>';
+    }
+    if (!DATA.ruleLedger.length) {
+      html += '<div class="empty-tip">本次变更未命中额外团队红线规则。</div>';
+    } else {
+      html += '<table><thead><tr><th>规则</th><th>来源</th><th>级别</th><th>核验状态</th><th>证据 / 违规位置</th></tr></thead><tbody>';
+      for (const r of DATA.ruleLedger) {
+        const ev = r.file
+          ? `<a class="loc-link" data-jump-file="${esc(r.file)}" data-jump-line="${r.line || 0}">${esc(r.file.split("/").slice(-1)[0])}${r.line ? ":L" + r.line : ""}</a> ${esc(r.evidence || "")}`
+          : esc(r.evidence || "");
+        html += `<tr>
+          <td><strong>${esc(r.id)}</strong> ${esc(r.summary || "")}</td>
+          <td style="font-family:var(--font-mono);font-size:12px;">${esc(r.source)}</td>
+          <td>${sevBadge(r.severity || "P2")}</td>
+          <td>${esc(r.status)}</td>
+          <td>${ev}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+
+    const main = document.getElementById("mainArea");
+    main.innerHTML = html;
+    bindLocationLinks(main);
+
+    main.querySelectorAll("[data-scroll-card]").forEach(el => {
+      el.addEventListener("click", () => {
+        const t = document.getElementById(el.getAttribute("data-scroll-card"));
+        if (t) t.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    main.querySelectorAll("[data-ff]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.findingFilter = btn.getAttribute("data-ff");
+        saveState();
+        renderOverview();
+      });
+    });
+    main.querySelectorAll("[data-ov-ai-act]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-ai-id");
+        const act = btn.getAttribute("data-ov-ai-act");
+        const cur = STATE.aiDecisions[id] || { status: "pending", note: "" };
+        if (act === "accept") cur.status = cur.status === "accepted" ? "pending" : "accepted";
+        else if (act === "reject") cur.status = cur.status === "rejected" ? "pending" : "rejected";
+        STATE.aiDecisions[id] = cur;
+        saveState();
+        renderAll();
+      });
+    });
+  }
+
+  function renderSingleAiCard(c) {
+    const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
+    const statusLabel = dec.status === "accepted" ? "✅ 已采纳（将发给 AI 修复）"
+      : dec.status === "rejected" ? "🚫 已忽略" : "待你决定";
+    return `
+      <div class="ai-card ${dec.status}" data-ai-card="${esc(c.id)}">
+        <div class="card-head">
+          <div>
+            ${sevBadge(c.severity)}
+            ${c.ruleRef ? '<span class="badge b-muted">' + esc(c.ruleRef) + '</span>' : ''}
+            <strong style="margin-left:4px;">${esc(c.title)}</strong>
+          </div>
+          <span class="badge b-muted">${statusLabel}</span>
+        </div>
+        <div class="card-body">${esc(c.reason)}</div>
+        ${c.suggestion ? '<div class="card-body" style="color:var(--muted);"><strong>建议改法：</strong>' + esc(c.suggestion) + '</div>' : ''}
+        ${dec.note ? '<div class="card-body" style="color:var(--accent);"><strong>你的补充说明：</strong>' + esc(dec.note) + '</div>' : ''}
+        <div class="card-actions">
+          <button class="btn btn-sm ${dec.status === "accepted" ? "btn-success" : ""}" data-ai-act="accept" data-ai-id="${esc(c.id)}">采纳让 AI 改</button>
+          <button class="btn btn-sm" data-ai-act="note" data-ai-id="${esc(c.id)}">补充说明</button>
+          <button class="btn btn-sm" data-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderInlineThreads(filePath, lineNum) {
+    const ais = DATA.aiComments.filter(c => c.file === filePath && c.line === lineNum);
+    const humans = STATE.humanComments.filter(c => c.file === filePath && c.line === lineNum);
+    if (!ais.length && !humans.length) return "";
+
+    let out = ais.map(renderSingleAiCard).join("");
+    for (const h of humans) {
+      out += `
+        <div class="human-card">
+          <div class="card-head">
+            <div>
+              <span class="badge b-info">人工批注 · ${esc(h.kind)}</span>
+              <span class="meta-sub" style="margin-left:6px;">L${h.line}</span>
+            </div>
+            <button class="btn btn-sm btn-danger" data-del-human="${esc(h.id)}">删除</button>
+          </div>
+          <div class="card-body">${esc(h.text)}</div>
+        </div>
+      `;
+    }
+    return out;
+  }
+
+  function renderHunkHeaderRow(hunk, colspan) {
+    const sym = hunk.symbol ? `<span class="hunk-sym">${esc(hunk.symbol)}</span>` : "";
+    return `<tr class="hunk-row"><td colspan="${colspan}">${sym}${esc(hunk.header)} <span style="float:right;">Hunk #${hunk.id}</span></td></tr>`;
+  }
+
+  function renderUnifiedHunk(hunk) {
+    let rows = renderHunkHeaderRow(hunk, 4);
+    for (const ln of hunk.lines) {
+      const sign = ln.type === "add" ? "+" : ln.type === "del" ? "-" : " ";
+      const anchorLine = ln.newLine != null ? ln.newLine : (ln.oldLine || 0);
+      const canComment = ln.newLine != null;
+      const plusBtn = canComment
+        ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${ln.newLine}" data-snippet="${esc(ln.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
+        : "";
+      rows += `
+        <tr class="diff-row ${ln.type}" data-file="${esc(hunk.file)}" data-line="${anchorLine}">
+          <td class="ln-col">${plusBtn}${ln.oldLine != null ? ln.oldLine : ""}</td>
+          <td class="ln-col">${ln.newLine != null ? ln.newLine : ""}</td>
+          <td class="sign-col">${sign}</td>
+          <td class="code-col">${highlightCode(ln.text)}</td>
+        </tr>
+      `;
+      if (canComment) {
+        const threadHtml = renderInlineThreads(hunk.file, ln.newLine);
+        if (threadHtml) {
+          rows += `<tr><td colspan="4" class="inline-thread-cell">${threadHtml}</td></tr>`;
+        }
+        rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${ln.newLine}" style="display:none;"><td colspan="4" class="inline-thread-cell"></td></tr>`;
+      }
+    }
+    return rows;
+  }
+
+  function renderSplitHunk(hunk) {
+    let rows = renderHunkHeaderRow(hunk, 6);
+    const list = hunk.lines;
+    let i = 0;
+    while (i < list.length) {
+      const cur = list[i];
+      if (cur.type === "ctx") {
+        const plusBtn = `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${cur.newLine}" data-snippet="${esc(cur.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`;
+        rows += `
+          <tr class="diff-row ctx" data-file="${esc(hunk.file)}" data-line="${cur.newLine}">
+            <td class="ln-col">${cur.oldLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
+            <td class="ln-col">${plusBtn}${cur.newLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
+          </tr>
+        `;
+        const th = renderInlineThreads(hunk.file, cur.newLine);
+        if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
+        rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${cur.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
+        i++;
+      } else {
+        const dels = [];
+        const adds = [];
+        while (i < list.length && list[i].type === "del") { dels.push(list[i]); i++; }
+        while (i < list.length && list[i].type === "add") { adds.push(list[i]); i++; }
+        const maxLen = Math.max(dels.length, adds.length);
+        for (let k = 0; k < maxLen; k++) {
+          const d = dels[k];
+          const a = adds[k];
+          const plusBtn = a
+            ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${a.newLine}" data-snippet="${esc(a.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
+            : "";
+          rows += `
+            <tr class="diff-row" data-file="${esc(hunk.file)}" data-line="${a ? a.newLine : (d ? d.oldLine : 0)}">
+              <td class="ln-col" style="${d ? "background:var(--red-num)" : ""}">${d ? d.oldLine : ""}</td>
+              <td class="sign-col" style="${d ? "background:var(--red-line)" : ""}">${d ? "-" : ""}</td>
+              <td class="code-col" style="${d ? "background:var(--red-line)" : ""}">${d ? highlightCode(d.text) : ""}</td>
+              <td class="ln-col" style="${a ? "background:var(--green-num)" : ""}">${plusBtn}${a ? a.newLine : ""}</td>
+              <td class="sign-col" style="${a ? "background:var(--green-line)" : ""}">${a ? "+" : ""}</td>
+              <td class="code-col" style="${a ? "background:var(--green-line)" : ""}">${a ? highlightCode(a.text) : ""}</td>
+            </tr>
+          `;
+          if (a) {
+            const th = renderInlineThreads(hunk.file, a.newLine);
+            if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
+            rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${a.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
+  function renderGroup(groupId) {
+    const group = DATA.groups.find(g => g.id === groupId);
+    if (!group) {
+      STATE.activeTab = "overview";
+      renderOverview();
+      return;
+    }
+
+    const fileOrder = [];
+    const hunksByFile = {};
+    for (const hid of group.hunkIds) {
+      const h = hunkById[hid];
+      if (!h) continue;
+      if (!hunksByFile[h.file]) {
+        hunksByFile[h.file] = [];
+        fileOrder.push(h.file);
+      }
+      hunksByFile[h.file].push(h);
+    }
+
+    const isDone = !!STATE.reviewedGroups[group.id];
+    const flowHtml = (group.flow && group.flow.length)
+      ? `<div class="flow-strip"><span class="flow-label">执行链路</span>${group.flow.map(s => `<span class="flow-node">${esc(s)}</span>`).join('<span class="flow-arrow">→</span>')}</div>`
+      : "";
+
+    let html = `
+      <div class="group-header">
+        <div class="group-header-top">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${kindBadge(group.kind)}
+              <strong style="font-size:16px;">${esc(group.title)}</strong>
+              ${riskBadge(group.risk)}
+              <span class="badge b-muted">${fileOrder.length} 文件 · ${group.hunkIds.length} 代码块</span>
+            </div>
+            <p class="group-desc">${esc(group.description || "按调用链路顺序审阅；鼠标悬停代码行左侧点击 + 即可直接添加修改建议。")}</p>
+          </div>
+          <button class="btn ${isDone ? "btn-success" : ""}" id="btnToggleGroupDone">
+            ${isDone ? "✅ 本组已审阅" : "标记本组已审阅"}
+          </button>
+        </div>
+        ${flowHtml}
+      </div>
+    `;
+
+    // 本组文件速览条 + 仅看核心/展开全部开关
+    const rolesMap = group.fileRoles || {};
+    const outlinePills = fileOrder.map(fp => {
+      const shortName = fp.split("/").slice(-1)[0] || fp;
+      const fh = hunksByFile[fp];
+      const add = fh.reduce((s, h) => s + (h.additions || 0), 0);
+      const del = fh.reduce((s, h) => s + (h.deletions || 0), 0);
+      return `<button class="outline-pill" data-scroll-file="${esc(fp)}">${roleBadge(rolesMap[fp], fp)}<span>${esc(shortName)}</span><span class="stat-add">+${add}</span>${del ? '<span class="stat-del">-' + del + '</span>' : ''}</button>`;
+    }).join("");
+
+    html += `
+      <div class="file-outline">
+        <div class="outline-pills">${outlinePills}</div>
+        <button class="btn btn-sm ${STATE.coreOnly ? "btn-primary" : ""}" id="btnToggleCoreOnly">
+          ${STATE.coreOnly ? "当前：折叠胶水/DTO（点此展开全部）" : "折叠 DTO / 胶水代码"}
+        </button>
+      </div>
+    `;
+
+    for (const fpath of fileOrder) {
+      const fMeta = fileByPath[fpath] || { status: "MODIFIED", additions: 0, deletions: 0 };
+      const fHunks = hunksByFile[fpath];
+      const fAdd = fHunks.reduce((s, h) => s + (h.additions || 0), 0);
+      const fDel = fHunks.reduce((s, h) => s + (h.deletions || 0), 0);
+      const fLineSet = new Set();
+      fHunks.forEach(h => h.lines.forEach(l => { if (l.newLine != null) fLineSet.add(l.newLine); }));
+
+      const orphanAis = DATA.aiComments.filter(
+        c => c.file === fpath && resolveCommentGroupId(c.file, c.line) === group.id && (!c.line || !fLineSet.has(c.line))
+      );
+      let orphanHtml = "";
+      if (orphanAis.length) {
+        orphanHtml = '<div style="padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--border);">'
+          + orphanAis.map(renderSingleAiCard).join("")
+          + '</div>';
+      }
+
+      const tableRows = fHunks.map(h =>
+        STATE.viewMode === "split" ? renderSplitHunk(h) : renderUnifiedHunk(h)
+      ).join("");
+
+      const rInfo = rolesMap[fpath];
+      const collapsed = STATE.coreOnly && isBoilerplateRole(rInfo, fpath);
+      const symSummary = fHunks.map(h => h.symbol).filter(Boolean);
+      const symHint = symSummary.length
+        ? `<span class="meta-sub" style="margin-left:6px;">(${esc(symSummary.slice(0, 3).join(", "))}${symSummary.length > 3 ? " 等" + symSummary.length + "处" : ""})</span>`
+        : "";
+
+      html += `
+        <section class="file-card" data-file-card="${esc(fpath)}">
+          <div class="file-header" data-toggle-file="${esc(fpath)}">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${roleBadge(rInfo, fpath)}
+              <span class="badge b-muted">${esc(fMeta.status)}</span>
+              <span class="file-path">${esc(fpath)}</span>
+              ${symHint}
+            </div>
+            <div>
+              <span class="stat-add">+${fAdd}</span>
+              <span class="stat-del" style="margin-left:6px;">-${fDel}</span>
+            </div>
+          </div>
+          <div class="file-body" style="${collapsed ? "display:none;" : ""}">
+            ${orphanHtml}
+            <div class="diff-wrap">
+              <table class="diff-table">
+                ${STATE.viewMode === "split"
+                  ? '<colgroup><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"></colgroup>'
+                  : '<colgroup><col style="width:48px"><col style="width:48px"><col style="width:20px"><col></colgroup>'}
+                <tbody>${tableRows}</tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    const main = document.getElementById("mainArea");
+    main.innerHTML = html;
+
+    document.getElementById("btnToggleGroupDone").addEventListener("click", () => {
+      STATE.reviewedGroups[group.id] = !STATE.reviewedGroups[group.id];
+      saveState();
+      renderAll();
+    });
+    document.getElementById("btnToggleCoreOnly").addEventListener("click", () => {
+      STATE.coreOnly = !STATE.coreOnly;
+      saveState();
+      renderGroup(groupId);
+    });
+    main.querySelectorAll("[data-scroll-file]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const fp = btn.getAttribute("data-scroll-file");
+        const card = main.querySelector(`[data-file-card="${CSS.escape(fp)}"]`);
+        if (card) {
+          const body = card.querySelector(".file-body");
+          if (body) body.style.display = "";
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-file]").forEach(hdr => {
+      hdr.addEventListener("click", () => {
+        const body = hdr.nextElementSibling;
+        body.style.display = body.style.display === "none" ? "" : "none";
+      });
+    });
+
+    main.querySelectorAll("[data-ai-act]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-ai-id");
+        const act = btn.getAttribute("data-ai-act");
+        const cur = STATE.aiDecisions[id] || { status: "pending", note: "" };
+        if (act === "accept") {
+          cur.status = cur.status === "accepted" ? "pending" : "accepted";
+        } else if (act === "reject") {
+          cur.status = cur.status === "rejected" ? "pending" : "rejected";
+        } else if (act === "note") {
+          const val = prompt("请输入你对这条 AI 建议的补充修改说明：", cur.note || "");
+          if (val === null) return;
+          cur.note = val.trim();
+          if (cur.note) cur.status = "accepted";
+        }
+        STATE.aiDecisions[id] = cur;
+        saveState();
+        renderAll();
+      });
+    });
+
+    main.querySelectorAll("[data-del-human]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const hid = btn.getAttribute("data-del-human");
+        STATE.humanComments = STATE.humanComments.filter(x => x.id !== hid);
+        saveState();
+        renderAll();
+      });
+    });
+
+    main.querySelectorAll("[data-open-editor]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const file = btn.getAttribute("data-file");
+        const line = Number(btn.getAttribute("data-line"));
+        const snippet = btn.getAttribute("data-snippet") || "";
+        const slot = main.querySelector(`.editor-slot[data-slot-file="${CSS.escape(file)}"][data-slot-line="${line}"]`);
+        if (!slot) return;
+        slot.style.display = "";
+        slot.firstElementChild.innerHTML = `
+          <div class="editor-card">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+              <strong style="font-size:12px;">在 ${esc(file)}:L${line} 添加修改意见</strong>
+              <select style="width:auto;padding:3px 8px;" class="ed-kind">
+                <option value="FIX">要求修改 (FIX)</option>
+                <option value="SUGGEST">建议优化 (SUGGEST)</option>
+                <option value="QUESTION">疑问确认 (QUESTION)</option>
+              </select>
+            </div>
+            <textarea rows="3" class="ed-text" placeholder="直接写明希望 AI 怎么改（例如：改用乐观锁条件更新、错误码换成 PARAM_INVALID、补充空值边界单测）..."></textarea>
+            <div class="card-actions">
+              <button class="btn btn-sm btn-primary ed-save">保存批注</button>
+              <button class="btn btn-sm ed-cancel">取消</button>
+            </div>
+          </div>
+        `;
+        const ta = slot.querySelector(".ed-text");
+        ta.focus();
+        slot.querySelector(".ed-cancel").addEventListener("click", () => {
+          slot.style.display = "none";
+          slot.firstElementChild.innerHTML = "";
+        });
+        slot.querySelector(".ed-save").addEventListener("click", () => {
+          const text = ta.value.trim();
+          if (!text) { toast("请输入修改意见内容"); return; }
+          const kind = slot.querySelector(".ed-kind").value;
+          STATE.humanComments.push({
+            id: "H-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+            file, line, snippet, kind, text
+          });
+          saveState();
+          renderAll();
+          toast("已加入 AI 修改指令篮");
+        });
+      });
+    });
+  }
+
+  function buildPromptText() {
+    const acceptedAis = DATA.aiComments.filter(c => {
+      const d = STATE.aiDecisions[c.id];
+      return d && d.status === "accepted";
+    });
+    const humans = STATE.humanComments;
+    const gnote = (STATE.globalNote || "").trim();
+
+    if (!acceptedAis.length && !humans.length && !gnote) {
+      return "当前修改指令篮为空。\n\n你可以：\n1. 在首页「AI 审查发现索引」或代码行内点击「采纳」；\n2. 在代码分组里点击任意代码行左侧的「+」添加行内修改意见；\n3. 或在上方输入框填写全局补充要求。";
+    }
+
+    const lines = [
+      `请根据我在 CR 审阅台中确认的人工 Review 修改意见，执行 /spec-dev 阶段 5（人工 CR 定点修订）：`,
+      `1. 派发 \`java-coder\` 按下方意见逐条定点修改代码并补齐对应回归单测，跑通 \`mvn test\`；`,
+      `2. 再派发全新的 \`java-reviewer\` 复验，并刷新 \`cr-brief.md\` 与 \`cr-review.html\`。`,
+      ""
+    ];
+    if (DATA.meta.changeDir) {
+      lines.push(`### 变更目录\n- \`${DATA.meta.changeDir}\`\n`);
+    }
+    if (acceptedAis.length) {
+      lines.push("### 1. 采纳的 AI 审查意见（必须修复）");
+      acceptedAis.forEach((c, idx) => {
+        const d = STATE.aiDecisions[c.id] || {};
+        const ruleTag = c.ruleRef ? ` \`${c.ruleRef}\`` : "";
+        lines.push(`${idx + 1}. **[${c.severity}]${ruleTag} \`${c.file}${c.line ? ":L" + c.line : ""}\`** — ${c.title}`);
+        if (c.reason) lines.push(`   - 问题依据：${c.reason}`);
+        if (c.suggestion) lines.push(`   - 建议改法：${c.suggestion}`);
+        if (d.note) lines.push(`   - **人工补充要求**：${d.note}`);
+      });
+      lines.push("");
+    }
+    if (humans.length) {
+      lines.push("### 2. 人工新增行内修改意见");
+      humans.forEach((h, idx) => {
+        lines.push(`${idx + 1}. **[${h.kind}] \`${h.file}:L${h.line}\`**`);
+        if (h.snippet) lines.push(`   - 对应代码：\`${h.snippet}\``);
+        lines.push(`   - 修改要求：${h.text}`);
+      });
+      lines.push("");
+    }
+    if (gnote) {
+      lines.push("### 3. 全局补充说明");
+      lines.push(gnote);
+      lines.push("");
+    }
+    return lines.join("\n").trim();
+  }
+
+  function buildFeedbackJson() {
+    return {
+      changeDir: DATA.meta.changeDir,
+      round: DATA.meta.round,
+      exportedAt: new Date().toISOString(),
+      acceptedAiComments: DATA.aiComments
+        .filter(c => (STATE.aiDecisions[c.id] || {}).status === "accepted")
+        .map(c => ({
+          id: c.id, severity: c.severity, ruleRef: c.ruleRef,
+          file: c.file, line: c.line, title: c.title,
+          suggestion: c.suggestion, humanNote: (STATE.aiDecisions[c.id] || {}).note || ""
+        })),
+      rejectedAiCommentIds: DATA.aiComments
+        .filter(c => (STATE.aiDecisions[c.id] || {}).status === "rejected")
+        .map(c => c.id),
+      humanComments: STATE.humanComments,
+      globalNote: (STATE.globalNote || "").trim()
+    };
+  }
+
+  async function copyTextSafe(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function openDrawer() {
+    document.getElementById("globalNote").value = STATE.globalNote || "";
+    document.getElementById("promptPreview").textContent = buildPromptText();
+    document.getElementById("drawerMask").classList.add("open");
+  }
+
+  function renderAll() {
+    renderTopbar();
+    renderSidebar();
+    if (STATE.activeTab === "overview") {
+      renderOverview();
+    } else if (STATE.activeTab.startsWith("group:")) {
+      renderGroup(STATE.activeTab.slice(6));
+    } else {
+      renderOverview();
+    }
+  }
+
+  document.getElementById("btnViewMode").addEventListener("click", () => {
+    STATE.viewMode = STATE.viewMode === "unified" ? "split" : "unified";
+    saveState();
+    renderAll();
+  });
+  document.getElementById("btnTheme").addEventListener("click", () => {
+    STATE.theme = STATE.theme === "light" ? "dark" : "light";
+    saveState();
+    renderTopbar();
+  });
+  document.getElementById("btnOpenCart").addEventListener("click", openDrawer);
+  document.getElementById("btnCloseCart").addEventListener("click", () => {
+    document.getElementById("drawerMask").classList.remove("open");
+  });
+  document.getElementById("drawerMask").addEventListener("click", (e) => {
+    if (e.target.id === "drawerMask") e.target.classList.remove("open");
+  });
+  document.getElementById("globalNote").addEventListener("input", (e) => {
+    STATE.globalNote = e.target.value;
+    saveState();
+    document.getElementById("promptPreview").textContent = buildPromptText();
+  });
+  document.getElementById("btnCopyPrompt").addEventListener("click", async () => {
+    const txt = buildPromptText();
+    const ok = await copyTextSafe(txt);
+    toast(ok ? "✅ 已复制修改指令，直接粘贴回 OpenCode 即可！" : "复制失败，请手动选中预览框内容复制");
+  });
+  document.getElementById("btnDownloadJson").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(buildFeedbackJson(), null, 2)], { type: "application/json;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "human-feedback.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast("已下载 human-feedback.json");
+  });
+  document.getElementById("btnClearState").addEventListener("click", () => {
+    if (!confirm("确定清空当前页面的所有本地批注与审阅勾选状态吗？")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    STATE = loadState();
+    saveState();
+    renderAll();
+    document.getElementById("globalNote").value = "";
+    document.getElementById("promptPreview").textContent = buildPromptText();
+    toast("已清空本地批注");
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

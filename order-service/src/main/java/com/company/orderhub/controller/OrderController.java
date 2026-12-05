@@ -3,7 +3,9 @@ package com.company.orderhub.controller;
 import com.company.common.api.Result;
 import com.company.orderhub.config.UserContext;
 import com.company.orderhub.dto.CreateOrderRequest;
+import com.company.orderhub.dto.OrderTimelineItem;
 import com.company.orderhub.dto.PageResult;
+import com.company.orderhub.dto.RefundOrderRequest;
 import com.company.orderhub.entity.Order;
 import com.company.orderhub.entity.OrderEventLog;
 import com.company.orderhub.service.OrderService;
@@ -63,5 +65,16 @@ public class OrderController {
     @GetMapping("/{orderNo}/events")
     public Result<List<OrderEventLog>> listOrderEvents(@PathVariable String orderNo) {
         return Result.ok(orderService.listOrderEvents(UserContext.getUserId(), orderNo));
+    }
+
+    @PostMapping("/{orderNo}/refund")
+    public Result<Order> refundOrder(@PathVariable String orderNo,
+                                     @Valid @RequestBody RefundOrderRequest request) {
+        return Result.ok(orderService.refundOrder(UserContext.getUserId(), orderNo, request));
+    }
+
+    @GetMapping("/{orderNo}/timeline")
+    public Result<List<OrderTimelineItem>> getOrderTimeline(@PathVariable String orderNo) {
+        return Result.ok(orderService.getOrderTimeline(UserContext.getUserId(), orderNo));
     }
 }

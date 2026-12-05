@@ -67,33 +67,58 @@ metadata:
 
 ---
 
-## 阶段 4：派发独立只读 `java-reviewer` Subagent 评审与回环闭环
+## 阶段 4：派发独立只读 `java-reviewer` Subagent 评审与渲染本地 CR 审阅台
 
-**目标**：在**完全隔离的新上下文**中以只读身份做 Checker → Judge 两段式审查，消除盲区并输出人类可读的 CR 导读卡。
+**目标**：在**完全隔离的新上下文**中以只读身份做 Checker → Judge 两段式审查，并通过确定性 Python 脚本同时生成文本版 `cr-brief.md` 与交互式离线网页 `cr-review.html`。
 
 设 `review_round = 1`，最大自动修复回环次数 `MAX_FIX_ROUNDS = 2`：
 
-1. 启动全新的 **`java-reviewer` subagent**（只读，严禁复用 `java-coder` 上下文），传递：
-   - 仓库与团队规范：`CONSTITUTION.md`（并自动扫描仓库/受影响模块下的 `AGENTS.md`、`RULE.md`、`CLAUDE.md`、`.opencode/rules/**/*.md`，按改动路径筛选适用规则做逐条台账审计）
-   - 变更契约：`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`、`<CHANGE_DIR>/impl-summary.md`
+1. **生成确定性 Diff Hunk 索引**（主会话执行）：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
+     --repo . \
+     --out <CHANGE_DIR>/diff-index.json \
+     --summary <CHANGE_DIR>/diff-index.txt
+   ```
+2. **启动全新的 `java-reviewer` subagent**（只读，严禁复用 `java-coder` 上下文），传递：
+   - 仓库与团队规范：`CONSTITUTION.md`（并自动扫描仓库/受影响模块下的 `AGENTS.md`、`AGENT.md`、`RULE.md`、`CLAUDE.md`、`.opencode/rules/**/*.md`，按改动路径筛选适用规则做逐条台账审计）
+   - 变更契约与 Hunk 索引：`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`、`<CHANGE_DIR>/impl-summary.md`、`<CHANGE_DIR>/diff-index.txt`
    - 评审轮次：`round = <review_round>`
-   - 要求加载 `java-code-review-core`、`java-backend-pitfalls`、`cr-brief-generator`，完成 Checker → Judge 审查并返回：**评审结论（`PASS` / `PASS_WITH_COMMENTS` / `BLOCKED`）+ 结构化分级问题清单（P0/P1/P2）+ 完整《CR 导读卡》Markdown 正文（含团队规范合规核对表）**。
-2. **根据评审结论流转**：
+   - 要求加载 `java-code-review-core`、`java-backend-pitfalls`、`cr-brief-generator`，完成 Checker → Judge 审查并返回：**评审结论 + 结构化分级问题清单（P0/P1/P2）+ 完整 `review-data.json` JSON + 完整 `cr-brief.md` Markdown 正文**。
+3. **根据评审结论流转**：
    - **存在 P0 或 P1 问题，且 `review_round <= MAX_FIX_ROUNDS`**：
      1. 再次派发新的 `java-coder` subagent，仅传入 `<CHANGE_DIR>/spec.md` 与本次 Reviewer 确认的 P0/P1 问题清单，要求定点修复、补齐对应单测并重跑全量 Maven 单测，同时追加记录到 `<CHANGE_DIR>/impl-summary.md`。
-     2. `review_round += 1`，回到步骤 1 启动全新的 `java-reviewer` 复验。
+     2. `review_round += 1`，回到步骤 1 重新生成 `diff-index.json` 并启动全新的 `java-reviewer` 复验。
    - **无 P0/P1 问题，或已达到 `MAX_FIX_ROUNDS` 熔断上限**：
-     1. 将最终版《CR 导读卡》写入 `<CHANGE_DIR>/cr-brief.md`（若因熔断退出，必须在顶部显著标注“已达最大自动修复轮次，以下遗留问题需人工拍板”）。
-     2. 结束流程。
+     1. 将最终版《CR 导读卡》写入 `<CHANGE_DIR>/cr-brief.md`（若因熔断退出，在顶部显著标注“已达最大自动修复轮次，以下遗留问题需人工拍板”）。
+     2. 将 `review-data.json` 写入 `<CHANGE_DIR>/review-data.json`。
+     3. **渲染交互式本地 HTML 审阅台**（主会话执行）：
+        ```bash
+        python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
+          --index <CHANGE_DIR>/diff-index.json \
+          --review <CHANGE_DIR>/review-data.json \
+          --out <CHANGE_DIR>/cr-review.html
+        ```
+     4. 结束本轮流程并向用户交付。
 
-**完成标准**：`<CHANGE_DIR>/cr-brief.md` 已落盘，且所有回环状态与未决风险透明呈现。
+**完成标准**：`<CHANGE_DIR>/cr-brief.md`、`<CHANGE_DIR>/review-data.json` 与 `<CHANGE_DIR>/cr-review.html` 均已落盘且 100% Hunk 覆盖率校验通过。
 
 ---
 
-## 5. 最终交付给用户
+## 阶段 5：人工 CR 定点修订闭环（用户从 `cr-review.html` 粘贴修改指令时触发）
+
+当用户在浏览器打开 `<CHANGE_DIR>/cr-review.html`，完成行内批注或采纳 AI 建议，点击「一键复制修改指令」并粘贴回对话时：
+
+1. 解析用户粘贴的变更目录、采纳的 AI 意见、人工行内修改意见（含精确 `文件:行号`）与全局说明。
+2. 派发新的 **`java-coder` subagent**，仅传入 `CONSTITUTION.md`、`<CHANGE_DIR>/spec.md` 与本轮人工修改清单，要求逐条定点修改、补充回归单测、跑通 `mvn test` 并追加记录到 `<CHANGE_DIR>/impl-summary.md`。
+3. 重新执行阶段 4（刷新 `diff-index.json` → 启动全新 `java-reviewer` 核验所有人工意见均已落实 → 更新 `cr-brief.md`、`review-data.json` 并重新渲染新版 `<CHANGE_DIR>/cr-review.html`）。
+
+---
+
+## 6. 最终交付给用户
 
 用精炼的中文向用户汇报 4 件事：
 1. **最终状态**：`PASS` / `PASS_WITH_COMMENTS` / `需人工介入（熔断）`，以及经历了多少轮评审回环；
-2. **核心产出链接**：`design.md`、`spec.md`、`tasks.md`、`impl-summary.md`、**`cr-brief.md`（推荐优先阅读）**；
-3. **关键提示**：`cr-brief.md` 中列出的 2~4 个最需人工肉眼核对的高风险点及遗留 P2 建议；
-4. **下一步建议**：若仓库存在 `.opencode/skills/verify-*/SKILL.md`，提示用户可直接运行 `/verify <目标功能>` 做真实环境端到端接口与 DB/MQ 验证；合入后可将 `<CHANGE_DIR>` 移入 `docs/specs/archive/` 归档。
+2. **优先打开审阅台**：给出 **`<CHANGE_DIR>/cr-review.html`** 的本地路径，提醒用户直接在浏览器打开即可按分组看 Diff、点击行首 `+` 提修改意见并「一键复制修改指令」发回继续迭代；同时附 `design.md`、`spec.md`、`tasks.md`、`impl-summary.md`、`cr-brief.md` 路径；
+3. **关键提示**：列出 2~4 个最需人工肉眼核对的高风险点与团队规范核对摘要；
+4. **下一步建议**：若仓库存在 `.opencode/skills/verify-*/SKILL.md`，提示用户可在 CR 定稿后运行 `/verify <目标功能>` 做真实环境端到端接口与 DB/MQ 验证；PR 合并后可将 `<CHANGE_DIR>` 移入 `docs/specs/archive/` 归档。

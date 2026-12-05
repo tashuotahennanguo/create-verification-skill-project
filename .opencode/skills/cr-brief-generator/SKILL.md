@@ -1,6 +1,6 @@
 ---
 name: cr-brief-generator
-description: "面向人类的《CR 导读卡》生成规范（供 java-reviewer 在完成 Judge 验真后调用）。借鉴 ReviewDeck 的逻辑拆包与草稿批注理念，将代码 Diff 重组为按阅读顺序排列的变更地图与重点人工核查清单，帮助研发在 5~10 分钟内高质量完成人工 CR。"
+description: "面向人类的《CR 导读卡》与本地交互式审阅台生成规范（供 java-reviewer 与 spec-dev 调用）。借鉴 ReviewDeck 的逻辑拆包与草稿批注理念，产出 cr-brief.md 与结构化 review-data.json，并由确定性 Python 脚本渲染成离线单文件 cr-review.html，支持行内批注与一键复制 AI 修改指令。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -8,30 +8,48 @@ metadata:
   inspired-by: neutree-ai/reviewdeck
 ---
 
-# 《CR 导读卡》生成规范
+# 《CR 导读卡》与本地交互式审阅台生成规范
 
-目标：让人类 Reviewer 不必在按字母排序的零散 Diff 中盲人摸象，打开 `cr-brief.md` 即可在 5~10 分钟内抓准风险、完成拍板。
+目标：让人类 Reviewer 既有一份可入库的精简文本摘要（`cr-brief.md`），又能直接在浏览器打开离线单文件 **`cr-review.html`**，按逻辑分组看 Diff、逐条采纳/忽略 AI 建议、在任意代码行点 `+` 提修改意见，并一键复制指令让 AI 定点修改。
 
-## 生成步骤
+## 确定性渲染架构（严禁 LLM 手写 HTML 或手抄 Diff）
 
-1. 读取模板 [`references/cr-brief-template.md`](references/cr-brief-template.md)，严格沿用其 7 段式结构。
-2. **逻辑分组取代字母序罗列**（核心要求）：
-   - 将本次所有改动文件按**人类最容易理解的阅读顺序**分成 2~4 个逻辑组，推荐默认顺序：
-     1. **组 1：契约、数据模型与 SQL**（DTO / Enum / Entity / Mapper XML — 先看数据结构变化）
-     2. **组 2：核心业务逻辑**（Service / Domain / 并发与事务处理 — 核心肉眼审查区）
-     3. **组 3：接口暴露与集成**（Controller / RPC / MQ — 入口校验与外部联动）
-     4. **组 4：单元测试与回归验证**（`*Test.java` — 对照验收标准看测试是否扎实）
-   - 若改动很少（如仅 2 个文件），合并为 1~2 组即可，不硬拆空组。
-   - 为每个分组标注风险等级（`高` / `中` / `低`）与一句话变更摘要。
-3. **提炼人类重点复核清单（Focus Points）**：
-   - 挑出 **2~4 个最需要人类结合业务经验把关的点**（例如状态机流转、权限边界、兼容性、性能权衡或 `shortcut:` 标记），并给出具体 `文件:行号`，明确告知哪些胶水代码可快速略过。
-4. **完整记录实证结果**：
-   - 填写 Spec AC 逐条达成矩阵（标注实现落点与对应单测名）；
-   - 填写**团队规范合规核对表**（明确列出本次自动发现并生效的规范文件如 `CONSTITUTION.md`、`AGENTS.md`、`RULE.md`、`.opencode/rules/*.md`，以及每条适用规则的核验结论与证据/违规行号）；
-   - 如经历了自动回环修复，在“回环修复记录”中简明交代每轮修掉了什么；
-   - 仅列出经 Judge 验真的问题（附 `文件:行号` 与违反规则 ID），并将 P2 优化项以“草稿建议（供 Reviewer 采纳或忽略）”形式呈现，不强行刷屏。
+1. **采集 Hunk 索引（主会话在派发 `java-reviewer` 前运行）**：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
+     --repo . \
+     --out <CHANGE_DIR>/diff-index.json \
+     --summary <CHANGE_DIR>/diff-index.txt
+   ```
+2. **评审编排（`java-reviewer` 只读完成）**：
+   - 读取 `<CHANGE_DIR>/diff-index.txt` 中的全部 Hunk 编号；
+   - 按 [`references/review-data-schema.md`](references/review-data-schema.md) 产出 `review-data.json`（只包含分组与 `hunks` 编号映射、AC 矩阵、`RULE.md` 合规台账、Focus Points 与行内 `findings`）；
+   - 按 [`references/cr-brief-template.md`](references/cr-brief-template.md) 同步产出 7 段式 `cr-brief.md` 正文。
+3. **确定性渲染 HTML（主会话在落盘 `review-data.json` 后运行）**：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
+     --index <CHANGE_DIR>/diff-index.json \
+     --review <CHANGE_DIR>/review-data.json \
+     --out <CHANGE_DIR>/cr-review.html
+   ```
+   脚本会自动校验 **100% Hunk 覆盖率**（若有遗漏 hunk 自动兜底归入独立分组），保证绝不漏审任何一行改动。
 
-## 质量红线
+## 内容编写要点（让人只看一页即可拍板 Go / No-Go）
 
-- 严禁把完整 Diff 原文整段粘贴进导读卡；只摘录定位问题必需的关键行号与极短代码片段（≤ 8 行）。
-- 导读卡里提到的每个文件路径、行号、测试类与门禁结果必须来自本次实际读取与命令输出，严禁编造。
+1. **按「存量影响面 + 业务功能垂直切片」分组（取代机械按技术分层）**：
+   - `reviewdeck_local.py index` 已自动对 Java 类连续多方法大 Hunk 按方法边界拆分子 Hunk（标记为 `Class#method`）。
+   - 若本次改动包含多个子功能（如“退款”与“时间线”），**必须按业务功能做垂直切片**，把同一个类（如 `OrderService.java`、`OrderController.java`、`OrderServiceTest.java`）中属于不同功能的子 Hunk 分别放入对应功能组！
+   - 推荐默认分组结构：
+     1. **`kind: "impact"` — 存量影响面与共享基础设施**（仅当修改了既有共享 DTO、存量方法、公共配置或公共 import/字段注入时设置，让 Reviewer 先确认不破坏老链路）；
+     2. **`kind: "feature"` — 功能 A（垂直切片）**：组内 `hunks` **严格按运行时调用链排序**（`Controller 入口 → 入参 DTO → 核心 Service/Mapper → 对应单测`），并填写 `flow` 调用链导览条与 `fileRoles` 文件角色标签（DTO/胶水标注 `defaultCollapsed: true` 方便一键折叠）；
+     3. **`kind: "feature"` — 功能 B（垂直切片）**：同上。
+   - **标题不加序号前缀**：`groups[].title` 不写 `1.`/`2.`（侧边栏会自动编号）。
+2. **必选：《失败模式表（`failureModes`）》— 老 Reviewer 视角**：
+   - 围绕本次改动直接回答“**线上出问题会怎样？**”，系统性列出 4~8 条典型故障场景（并发重复请求、参数/金额越界、越权访问、序列化/RPC/MQ 失败、历史脏数据、DB 异常回滚），写清**预期行为（状态码/回滚/无副作用）**与**验证证据（单测名 / 原子 SQL / `@Transactional` 行号）**。
+3. **必选：《存量影响面与回归涟漪（`impactAnalysis`）》**：
+   - 对本次修改到的每个存量共享 DTO、存量方法或存量配置，必须检索仓库列出波及的现有调用方、向后兼容性判断与回归验证状态（纯新增无存量影响时置空数组 `[]`）。
+4. **提炼人类重点复核清单（Focus Points）与精准行号绑定**：
+   - 挑出 2~4 个最需要人类结合业务经验拍板的点（附精确 `file` 与 `line`，支持一键跳转高亮）；
+   - `findings[].line`、`failureModes[].line`、`impactAnalysis[].line`、`ruleLedger[].line` 均填目标文件**新版本右侧实际行号**。
+5. **严格实证**：
+   - 所有文件路径、行号、Hunk 编号、测试类与门禁结果必须来自本次实际读取与命令输出；不在 `cr-brief.md` 或 `review-data.json` 中整段粘贴完整 Diff 原文。

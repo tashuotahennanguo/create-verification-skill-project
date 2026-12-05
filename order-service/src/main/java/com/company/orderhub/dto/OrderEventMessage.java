@@ -17,5 +17,7 @@ public class OrderEventMessage {
     private String sku;
     private Integer quantity;
     private Long totalAmountCents;
+    private String refundReason;
+    private Long refundAmountCents;
     private String occurredAt;
 }

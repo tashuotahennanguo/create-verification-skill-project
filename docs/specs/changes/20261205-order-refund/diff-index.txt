@@ -1,0 +1,41 @@
+# Diff Hunk Index (create-verification-skill-project @ master 72fc396)
+# Files: 6 | Hunks: 32 | +388 / -1 | MethodSplit: True
+
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/controller/OrderController.java (+13/-0)
+  HUNK #1: L3-L11 (+2/-0) | package com.company.orderhub.controller;
+  HUNK #2: L66-L69 (+1/-0) | OrderController (fields/preamble)
+  HUNK #3: L70-L75 (+6/-0) | OrderController#refundOrder
+  HUNK #4: L76-L80 (+4/-0) | OrderController#getOrderTimeline
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java (+2/-0)
+  HUNK #5: L17-L23 (+2/-0) | public class OrderEventMessage {
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/OrderService.java (+113/-0)
+  HUNK #6: L11-L20 (+3/-0) | import com.company.common.rpc.RiskCheckResponse;
+  HUNK #7: L22-L29 (+2/-0) | import com.company.orderhub.mapper.OrderEventLogMapper;
+  HUNK #8: L32-L40 (+2/-0) | import org.springframework.transaction.support.TransactionSynchronization;
+  HUNK #9: L53-L59 (+1/-0) | public class OrderService {
+  HUNK #10: L208-L255 (+45/-0) | OrderService#refundOrder
+  HUNK #11: L256-L265 (+10/-0) | OrderService#getOrderTimeline
+  HUNK #12: L266-L290 (+25/-0) | OrderService#toTimelineItem
+  HUNK #13: L291-L302 (+12/-0) | OrderService#parsePayload
+  HUNK #14: L303-L318 (+13/-0) | OrderService#summarize
+FILE [MODIFIED] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java (+223/-1)
+  HUNK #15: L7-L42 (+12/-0) | import com.company.common.rpc.RiskCheckResponse;
+  HUNK #16: L55-L62 (+2/-0) | class OrderServiceTest {
+  HUNK #17: L68-L75 (+2/-1) | class OrderServiceTest {
+  HUNK #18: L197-L200 (+1/-0) | OrderServiceTest (fields/preamble)
+  HUNK #19: L201-L214 (+14/-0) | OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit
+  HUNK #20: L215-L227 (+13/-0) | OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite
+  HUNK #21: L228-L242 (+15/-0) | OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit
+  HUNK #22: L243-L255 (+13/-0) | OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite
+  HUNK #23: L256-L287 (+32/-0) | OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects
+  HUNK #24: L288-L304 (+17/-0) | OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit
+  HUNK #25: L305-L348 (+44/-0) | OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder
+  HUNK #26: L349-L367 (+19/-0) | OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing
+  HUNK #27: L368-L379 (+12/-0) | OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents
+  HUNK #28: L380-L390 (+11/-0) | OrderServiceTest#paidOrder
+  HUNK #29: L391-L397 (+7/-0) | OrderServiceTest#refundRequest
+  HUNK #30: L398-L407 (+9/-0) | OrderServiceTest#auditRow
+FILE [ADDED] order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java (+18/-0)
+  HUNK #31: L1-L18 (+18/-0) | (new file)
+FILE [ADDED] order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java (+19/-0)
+  HUNK #32: L1-L19 (+19/-0) | (new file)

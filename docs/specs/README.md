@@ -24,11 +24,14 @@
        │    加载 java-spec-execution + java-anti-slop(Ponytail) + java-unit-testing
        │    按 tasks.md 逐块实现 → 过 Maven 编译与单测门禁 → 输出 impl-summary.md
        │
-       └─ 阶段 4：独立代码评审 + CR 导读（@java-reviewer 只读子 Agent）
-            全新上下文 + 禁止改代码；加载 java-code-review-core + java-backend-pitfalls + cr-brief-generator
+       └─ 阶段 4：独立代码评审 + 本地 CR 审阅台（@java-reviewer 只读子 Agent）
+            全新上下文 + 禁止改代码；确定性 Python 脚本先生成 diff-index.json
             Checker 扫描 → Judge 上下文验真降噪
             ├─ 发现 P0/P1 且回环 < 2 次 ──▶ 打回 @java-coder 修复并重跑验证
-            └─ 通过或达到熔断上限 ──▶ 输出 docs/specs/changes/<id>/cr-brief.md
+            └─ 通过或达到熔断上限 ──▶ 输出 cr-brief.md + 单文件离线 cr-review.html
+
+       └─ 阶段 5（按需）：人工在 cr-review.html 提修改意见 → 一键复制粘贴回 OpenCode
+            主会话派发 @java-coder 定点修改 + 重跑单测 → @java-reviewer 复验并刷新 cr-review.html
 ```
 
 ---
@@ -51,13 +54,16 @@
     ├── java-unit-testing/               # JUnit 5 + Mockito + AssertJ 单测规范
     ├── java-code-review-core/           # Checker → Judge 两段式审查主流程
     ├── java-backend-pitfalls/           # Java 事务/SQL/并发/安全按需排雷规则库
-    └── cr-brief-generator/              # 借鉴 ReviewDeck 的逻辑分组 CR 导读卡生成
+    └── cr-brief-generator/              # 借鉴 ReviewDeck 的 CR 导读卡 + 离线 HTML 审阅台生成器
+        ├── references/                  # cr-brief-template.md & review-data-schema.md
+        └── scripts/reviewdeck_local.py  # Python 3 零依赖脚本：Hunk 索引 + 单文件 HTML 渲染
 ```
 
 ### 2. 仓库配置与变更归档
 
 ```text
 CONSTITUTION.md                          # 当前仓库的 Java 技术栈、约定与构建命令（各仓唯一需定制的文件）
+RULE.md / AGENTS.md                      # 团队硬规范与仓库入口指引（评审阶段自动扫描逐条审计）
 docs/specs/
 ├── README.md                            # 本流程说明
 ├── changes/
@@ -66,7 +72,10 @@ docs/specs/
 │       ├── spec.md                      # 给 AI 与测试验收的精确契约
 │       ├── tasks.md                     # 分层原子任务清单与完成状态
 │       ├── impl-summary.md              # Coder 交付自述与确定性门禁结果
-│       └── cr-brief.md                  # 给人快速 CR 的导读卡
+│       ├── diff-index.json / .txt       # 确定性脚本生成的全量 Diff Hunk 索引
+│       ├── review-data.json             # Reviewer 输出的结构化分组与评审数据
+│       ├── cr-brief.md                  # Git 归档用精简 CR 导读卡
+│       └── cr-review.html               # 浏览器直接打开的交互式 CR 审阅台（支持一键复制修改指令）
 └── archive/                             # PR 合入后可归档到此处，防止文档腐烂
 ```
 

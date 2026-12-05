@@ -1,0 +1,3412 @@
+{
+  "generatedAt": "2026-12-06 01:49:12",
+  "repo": "create-verification-skill-project",
+  "branch": "master",
+  "headCommit": "72fc396",
+  "baseRef": "HEAD",
+  "methodSplitEnabled": true,
+  "stats": {
+    "files": 6,
+    "hunks": 32,
+    "additions": 388,
+    "deletions": 1
+  },
+  "files": [
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "status": "MODIFIED",
+      "additions": 13,
+      "deletions": 0,
+      "hunks": [
+        {
+          "id": 1,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+          "header": "@@ -3,7 +3,9 @@ package com.company.orderhub.controller;",
+          "section": "package com.company.orderhub.controller;",
+          "symbol": "",
+          "oldStart": 3,
+          "oldCount": 7,
+          "newStart": 3,
+          "newCount": 9,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 3,
+              "newLine": 3,
+              "text": "import com.company.common.api.Result;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 4,
+              "newLine": 4,
+              "text": "import com.company.orderhub.config.UserContext;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 5,
+              "newLine": 5,
+              "text": "import com.company.orderhub.dto.CreateOrderRequest;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 6,
+              "text": "import com.company.orderhub.dto.OrderTimelineItem;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 6,
+              "newLine": 7,
+              "text": "import com.company.orderhub.dto.PageResult;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 8,
+              "text": "import com.company.orderhub.dto.RefundOrderRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 7,
+              "newLine": 9,
+              "text": "import com.company.orderhub.entity.Order;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 8,
+              "newLine": 10,
+              "text": "import com.company.orderhub.entity.OrderEventLog;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 9,
+              "newLine": 11,
+              "text": "import com.company.orderhub.service.OrderService;"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+          "header": "@@ -64,3 +66,4 @@ OrderController (fields/preamble)",
+          "section": "OrderController (fields/preamble)",
+          "symbol": "OrderController (fields/preamble)",
+          "oldStart": 64,
+          "oldCount": 3,
+          "newStart": 66,
+          "newCount": 4,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 64,
+              "newLine": 66,
+              "text": "    public Result<List<OrderEventLog>> listOrderEvents(@PathVariable String orderNo) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 65,
+              "newLine": 67,
+              "text": "        return Result.ok(orderService.listOrderEvents(UserContext.getUserId(), orderNo));"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 66,
+              "newLine": 68,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 69,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+          "header": "@@ -64,0 +70,6 @@ OrderController#refundOrder",
+          "section": "OrderController#refundOrder",
+          "symbol": "OrderController#refundOrder",
+          "oldStart": 64,
+          "oldCount": 0,
+          "newStart": 70,
+          "newCount": 6,
+          "additions": 6,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 70,
+              "text": "    @PostMapping(\"/{orderNo}/refund\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 71,
+              "text": "    public Result<Order> refundOrder(@PathVariable String orderNo,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 72,
+              "text": "                                     @Valid @RequestBody RefundOrderRequest request) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 73,
+              "text": "        return Result.ok(orderService.refundOrder(UserContext.getUserId(), orderNo, request));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 74,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 75,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+          "header": "@@ -67,1 +76,5 @@ OrderController#getOrderTimeline",
+          "section": "OrderController#getOrderTimeline",
+          "symbol": "OrderController#getOrderTimeline",
+          "oldStart": 67,
+          "oldCount": 1,
+          "newStart": 76,
+          "newCount": 5,
+          "additions": 4,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 76,
+              "text": "    @GetMapping(\"/{orderNo}/timeline\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 77,
+              "text": "    public Result<List<OrderTimelineItem>> getOrderTimeline(@PathVariable String orderNo) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 78,
+              "text": "        return Result.ok(orderService.getOrderTimeline(UserContext.getUserId(), orderNo));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 79,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 67,
+              "newLine": 80,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java",
+      "status": "MODIFIED",
+      "additions": 2,
+      "deletions": 0,
+      "hunks": [
+        {
+          "id": 5,
+          "file": "order-service/src/main/java/com/company/orderhub/dto/OrderEventMessage.java",
+          "header": "@@ -17,5 +17,7 @@ public class OrderEventMessage {",
+          "section": "public class OrderEventMessage {",
+          "symbol": "",
+          "oldStart": 17,
+          "oldCount": 5,
+          "newStart": 17,
+          "newCount": 7,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 17,
+              "text": "    private String sku;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 18,
+              "text": "    private Integer quantity;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 19,
+              "text": "    private Long totalAmountCents;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 20,
+              "text": "    private String refundReason;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 21,
+              "text": "    private Long refundAmountCents;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 22,
+              "text": "    private String occurredAt;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 23,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "status": "MODIFIED",
+      "additions": 113,
+      "deletions": 0,
+      "hunks": [
+        {
+          "id": 6,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -11,7 +11,10 @@ import com.company.common.rpc.RiskCheckResponse;",
+          "section": "import com.company.common.rpc.RiskCheckResponse;",
+          "symbol": "",
+          "oldStart": 11,
+          "oldCount": 7,
+          "newStart": 11,
+          "newCount": 10,
+          "additions": 3,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 11,
+              "newLine": 11,
+              "text": "import com.company.orderhub.client.PricingRiskRpcGateway;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 12,
+              "newLine": 12,
+              "text": "import com.company.orderhub.config.OrderHubProperties;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 13,
+              "newLine": 13,
+              "text": "import com.company.orderhub.dto.CreateOrderRequest;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 14,
+              "text": "import com.company.orderhub.dto.OrderEventMessage;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 15,
+              "text": "import com.company.orderhub.dto.OrderTimelineItem;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 14,
+              "newLine": 16,
+              "text": "import com.company.orderhub.dto.PageResult;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 17,
+              "text": "import com.company.orderhub.dto.RefundOrderRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 15,
+              "newLine": 18,
+              "text": "import com.company.orderhub.entity.Order;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 16,
+              "newLine": 19,
+              "text": "import com.company.orderhub.entity.OrderEventLog;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 20,
+              "text": "import com.company.orderhub.entity.Product;"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -19,6 +22,8 @@ import com.company.orderhub.mapper.OrderEventLogMapper;",
+          "section": "import com.company.orderhub.mapper.OrderEventLogMapper;",
+          "symbol": "",
+          "oldStart": 19,
+          "oldCount": 6,
+          "newStart": 22,
+          "newCount": 8,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 22,
+              "text": "import com.company.orderhub.mapper.OrderMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 23,
+              "text": "import com.company.orderhub.mapper.ProductMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 24,
+              "text": "import com.company.orderhub.mq.OrderEventProducer;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 25,
+              "text": "import com.fasterxml.jackson.core.JsonProcessingException;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 26,
+              "text": "import com.fasterxml.jackson.databind.ObjectMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 22,
+              "newLine": 27,
+              "text": "import lombok.RequiredArgsConstructor;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 23,
+              "newLine": 28,
+              "text": "import lombok.extern.slf4j.Slf4j;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 24,
+              "newLine": 29,
+              "text": "import org.springframework.stereotype.Service;"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -27,7 +32,9 @@ import org.springframework.transaction.support.TransactionSynchronization;",
+          "section": "import org.springframework.transaction.support.TransactionSynchronization;",
+          "symbol": "",
+          "oldStart": 27,
+          "oldCount": 7,
+          "newStart": 32,
+          "newCount": 9,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 27,
+              "newLine": 32,
+              "text": "import org.springframework.transaction.support.TransactionSynchronizationManager;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 28,
+              "newLine": 33,
+              "text": "import org.springframework.util.StringUtils;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 29,
+              "newLine": 34,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 35,
+              "text": "import java.time.Instant;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 30,
+              "newLine": 36,
+              "text": "import java.time.LocalDateTime;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 37,
+              "text": "import java.time.ZoneId;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 31,
+              "newLine": 38,
+              "text": "import java.time.format.DateTimeFormatter;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 32,
+              "newLine": 39,
+              "text": "import java.util.List;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 33,
+              "newLine": 40,
+              "text": "import java.util.UUID;"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -46,6 +53,7 @@ public class OrderService {",
+          "section": "public class OrderService {",
+          "symbol": "",
+          "oldStart": 46,
+          "oldCount": 6,
+          "newStart": 53,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 46,
+              "newLine": 53,
+              "text": "    private final PricingRiskRpcGateway pricingRiskRpcGateway;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 47,
+              "newLine": 54,
+              "text": "    private final OrderEventProducer orderEventProducer;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 48,
+              "newLine": 55,
+              "text": "    private final OrderHubProperties properties;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 56,
+              "text": "    private final ObjectMapper objectMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 49,
+              "newLine": 57,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 50,
+              "newLine": 58,
+              "text": "    @Transactional(rollbackFor = Exception.class)"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 51,
+              "newLine": 59,
+              "text": "    public Order createOrder(String userId, String idempotencyKey, CreateOrderRequest request) {"
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -200,3 +208,48 @@ OrderService#refundOrder",
+          "section": "OrderService#refundOrder",
+          "symbol": "OrderService#refundOrder",
+          "oldStart": 200,
+          "oldCount": 3,
+          "newStart": 208,
+          "newCount": 48,
+          "additions": 45,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 200,
+              "newLine": 208,
+              "text": "                .orderByAsc(OrderEventLog::getId));"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 201,
+              "newLine": 209,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 202,
+              "newLine": 210,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 211,
+              "text": "    @Transactional(rollbackFor = Exception.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 212,
+              "text": "    public Order refundOrder(String userId, String orderNo, RefundOrderRequest request) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 213,
+              "text": "        Order order = getOrder(userId, orderNo);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 214,
+              "text": "        if (request.getRefundAmountCents() > order.getTotalAmountCents()) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 215,
+              "text": "            throw new BizException(ErrorCode.PARAM_INVALID, \"退款金额不能超过订单实付金额\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 216,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 217,
+              "text": "        // 条件更新是唯一并发闸门：非 PAID 或已被并发退款时影响行数为 0，不再恢复库存/释放优惠券"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 218,
+              "text": "        int updated = orderMapper.updateStatusIfMatch(orderNo, \"PAID\", \"REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 219,
+              "text": "        if (updated == 0) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 220,
+              "text": "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 221,
+              "text": "                    \"只有 PAID 状态的订单可以退款，当前状态: \" + order.getStatus());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 222,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 223,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 224,
+              "text": "        String eventId = UUID.randomUUID().toString().replace(\"-\", \"\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 225,
+              "text": "        OrderEventMessage message = OrderEventMessage.builder()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 226,
+              "text": "                .eventId(eventId)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 227,
+              "text": "                .orderNo(order.getOrderNo())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 228,
+              "text": "                .userId(order.getUserId())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 229,
+              "text": "                .sku(order.getSku())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 230,
+              "text": "                .quantity(order.getQuantity())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 231,
+              "text": "                .eventType(\"ORDER_REFUNDED\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 232,
+              "text": "                .totalAmountCents(order.getTotalAmountCents())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 233,
+              "text": "                .refundReason(request.getReason().trim())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 234,
+              "text": "                .refundAmountCents(request.getRefundAmountCents())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 235,
+              "text": "                .occurredAt(Instant.now().toString())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 236,
+              "text": "                .build();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 237,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 238,
+              "text": "        String payload;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 239,
+              "text": "        try {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 240,
+              "text": "            payload = objectMapper.writeValueAsString(message);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 241,
+              "text": "        } catch (JsonProcessingException ex) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 242,
+              "text": "            throw new BizException(ErrorCode.INTERNAL_ERROR, \"退款审计序列化失败\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 243,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 244,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 245,
+              "text": "        OrderEventLog audit = new OrderEventLog();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 246,
+              "text": "        audit.setEventId(eventId);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 247,
+              "text": "        audit.setOrderNo(orderNo);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 248,
+              "text": "        audit.setEventType(\"ORDER_REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 249,
+              "text": "        audit.setPayload(payload);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 250,
+              "text": "        audit.setConsumedAt(LocalDateTime.now());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 251,
+              "text": "        orderEventLogMapper.insert(audit);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 252,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 253,
+              "text": "        return getOrder(userId, orderNo);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 254,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 255,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -200,0 +256,10 @@ OrderService#getOrderTimeline",
+          "section": "OrderService#getOrderTimeline",
+          "symbol": "OrderService#getOrderTimeline",
+          "oldStart": 200,
+          "oldCount": 0,
+          "newStart": 256,
+          "newCount": 10,
+          "additions": 10,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 256,
+              "text": "    public List<OrderTimelineItem> getOrderTimeline(String userId, String orderNo) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 257,
+              "text": "        getOrder(userId, orderNo);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 258,
+              "text": "        return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 259,
+              "text": "                        .eq(OrderEventLog::getOrderNo, orderNo)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 260,
+              "text": "                        .orderByAsc(OrderEventLog::getId))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 261,
+              "text": "                .stream()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 262,
+              "text": "                .map(this::toTimelineItem)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 263,
+              "text": "                .toList();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 264,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 265,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -200,0 +266,25 @@ OrderService#toTimelineItem",
+          "section": "OrderService#toTimelineItem",
+          "symbol": "OrderService#toTimelineItem",
+          "oldStart": 200,
+          "oldCount": 0,
+          "newStart": 266,
+          "newCount": 25,
+          "additions": 25,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 266,
+              "text": "    private OrderTimelineItem toTimelineItem(OrderEventLog audit) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 267,
+              "text": "        OrderEventMessage payload = parsePayload(audit.getPayload());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 268,
+              "text": "        String eventType = payload != null && StringUtils.hasText(payload.getEventType())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 269,
+              "text": "                ? payload.getEventType() : audit.getEventType();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 270,
+              "text": "        String occurredAt = payload != null && StringUtils.hasText(payload.getOccurredAt())"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 271,
+              "text": "                ? payload.getOccurredAt()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 272,
+              "text": "                : (audit.getConsumedAt() == null ? null"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 273,
+              "text": "                        : audit.getConsumedAt().atZone(ZoneId.systemDefault()).toInstant().toString());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 274,
+              "text": "        boolean refunded = \"ORDER_REFUNDED\".equals(eventType);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 275,
+              "text": "        Long amountCents = null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 276,
+              "text": "        String reason = null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 277,
+              "text": "        if (payload != null) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 278,
+              "text": "            amountCents = refunded ? payload.getRefundAmountCents() : payload.getTotalAmountCents();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 279,
+              "text": "            reason = refunded ? payload.getRefundReason() : null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 280,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 281,
+              "text": "        return OrderTimelineItem.builder()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 282,
+              "text": "                .eventType(eventType)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 283,
+              "text": "                .occurredAt(occurredAt)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 284,
+              "text": "                // 脏 payload 降级行不回填中文摘要，直接回显事件类型，避免用列值猜测语义"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 285,
+              "text": "                .summary(payload == null ? eventType : summarize(eventType))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 286,
+              "text": "                .amountCents(amountCents)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 287,
+              "text": "                .reason(reason)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 288,
+              "text": "                .build();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 289,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 290,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -200,0 +291,12 @@ OrderService#parsePayload",
+          "section": "OrderService#parsePayload",
+          "symbol": "OrderService#parsePayload",
+          "oldStart": 200,
+          "oldCount": 0,
+          "newStart": 291,
+          "newCount": 12,
+          "additions": 12,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 291,
+              "text": "    private OrderEventMessage parsePayload(String payload) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 292,
+              "text": "        if (!StringUtils.hasText(payload)) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 293,
+              "text": "            return null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 294,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 295,
+              "text": "        try {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 296,
+              "text": "            return objectMapper.readValue(payload, OrderEventMessage.class);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 297,
+              "text": "        } catch (JsonProcessingException ex) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 298,
+              "text": "            log.warn(\"Malformed order event payload, fallback to log columns: {}\", ex.getOriginalMessage());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 299,
+              "text": "            return null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 300,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 301,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 302,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -203,3 +303,16 @@ OrderService#summarize",
+          "section": "OrderService#summarize",
+          "symbol": "OrderService#summarize",
+          "oldStart": 203,
+          "oldCount": 3,
+          "newStart": 303,
+          "newCount": 16,
+          "additions": 13,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 303,
+              "text": "    private static String summarize(String eventType) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 304,
+              "text": "        if (eventType == null) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 305,
+              "text": "            return null;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 306,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 307,
+              "text": "        return switch (eventType) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 308,
+              "text": "            case \"ORDER_CREATED\" -> \"订单已创建\";"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 309,
+              "text": "            case \"ORDER_PAID\" -> \"订单已支付\";"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 310,
+              "text": "            case \"ORDER_CANCELLED\" -> \"订单已取消\";"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 311,
+              "text": "            case \"ORDER_REFUNDED\" -> \"订单已退款\";"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 312,
+              "text": "            default -> eventType;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 313,
+              "text": "        };"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 314,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 315,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 203,
+              "newLine": 316,
+              "text": "    private void publishAfterCommit(Order order, String eventType) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 204,
+              "newLine": 317,
+              "text": "        if (TransactionSynchronizationManager.isActualTransactionActive()) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 205,
+              "newLine": 318,
+              "text": "            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+      "oldPath": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+      "status": "MODIFIED",
+      "additions": 223,
+      "deletions": 1,
+      "hunks": [
+        {
+          "id": 15,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -7,24 +7,36 @@ import com.company.common.rpc.RiskCheckResponse;",
+          "section": "import com.company.common.rpc.RiskCheckResponse;",
+          "symbol": "",
+          "oldStart": 7,
+          "oldCount": 24,
+          "newStart": 7,
+          "newCount": 36,
+          "additions": 12,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 7,
+              "newLine": 7,
+              "text": "import com.company.orderhub.client.PricingRiskRpcGateway;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 8,
+              "newLine": 8,
+              "text": "import com.company.orderhub.config.OrderHubProperties;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 9,
+              "newLine": 9,
+              "text": "import com.company.orderhub.dto.CreateOrderRequest;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 10,
+              "text": "import com.company.orderhub.dto.OrderEventMessage;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 11,
+              "text": "import com.company.orderhub.dto.OrderTimelineItem;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 12,
+              "text": "import com.company.orderhub.dto.RefundOrderRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 10,
+              "newLine": 13,
+              "text": "import com.company.orderhub.entity.Order;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 14,
+              "text": "import com.company.orderhub.entity.OrderEventLog;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 11,
+              "newLine": 15,
+              "text": "import com.company.orderhub.entity.Product;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 12,
+              "newLine": 16,
+              "text": "import com.company.orderhub.mapper.OrderEventLogMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 13,
+              "newLine": 17,
+              "text": "import com.company.orderhub.mapper.OrderMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 14,
+              "newLine": 18,
+              "text": "import com.company.orderhub.mapper.ProductMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 15,
+              "newLine": 19,
+              "text": "import com.company.orderhub.mq.OrderEventProducer;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 20,
+              "text": "import com.fasterxml.jackson.core.JsonProcessingException;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 21,
+              "text": "import com.fasterxml.jackson.databind.ObjectMapper;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 16,
+              "newLine": 22,
+              "text": "import org.junit.jupiter.api.BeforeEach;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 23,
+              "text": "import org.junit.jupiter.api.Test;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 24,
+              "text": "import org.junit.jupiter.api.extension.ExtendWith;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 25,
+              "text": "import org.mockito.ArgumentCaptor;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 26,
+              "text": "import org.mockito.Mock;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 27,
+              "text": "import org.mockito.junit.jupiter.MockitoExtension;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 28,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 29,
+              "text": "import java.time.LocalDateTime;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 30,
+              "text": "import java.time.ZoneId;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 31,
+              "text": "import java.util.List;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 32,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 22,
+              "newLine": 33,
+              "text": "import static org.assertj.core.api.Assertions.assertThat;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 23,
+              "newLine": 34,
+              "text": "import static org.assertj.core.api.Assertions.assertThatThrownBy;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 24,
+              "newLine": 35,
+              "text": "import static org.mockito.ArgumentMatchers.any;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 25,
+              "newLine": 36,
+              "text": "import static org.mockito.ArgumentMatchers.anyInt;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 26,
+              "newLine": 37,
+              "text": "import static org.mockito.ArgumentMatchers.anyString;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 27,
+              "newLine": 38,
+              "text": "import static org.mockito.ArgumentMatchers.eq;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 39,
+              "text": "import static org.mockito.Mockito.mock;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 28,
+              "newLine": 40,
+              "text": "import static org.mockito.Mockito.never;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 29,
+              "newLine": 41,
+              "text": "import static org.mockito.Mockito.verify;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 30,
+              "newLine": 42,
+              "text": "import static org.mockito.Mockito.when;"
+            }
+          ]
+        },
+        {
+          "id": 16,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -43,6 +55,8 @@ class OrderServiceTest {",
+          "section": "class OrderServiceTest {",
+          "symbol": "",
+          "oldStart": 43,
+          "oldCount": 6,
+          "newStart": 55,
+          "newCount": 8,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 43,
+              "newLine": 55,
+              "text": "    @Mock"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 44,
+              "newLine": 56,
+              "text": "    private OrderEventProducer orderEventProducer;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 45,
+              "newLine": 57,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 58,
+              "text": "    private final ObjectMapper objectMapper = new ObjectMapper();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 59,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 46,
+              "newLine": 60,
+              "text": "    private OrderService orderService;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 47,
+              "newLine": 61,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 48,
+              "newLine": 62,
+              "text": "    @BeforeEach"
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -54,7 +68,8 @@ class OrderServiceTest {",
+          "section": "class OrderServiceTest {",
+          "symbol": "",
+          "oldStart": 54,
+          "oldCount": 7,
+          "newStart": 68,
+          "newCount": 8,
+          "additions": 2,
+          "deletions": 1,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 54,
+              "newLine": 68,
+              "text": "                orderEventLogMapper,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 55,
+              "newLine": 69,
+              "text": "                pricingRiskRpcGateway,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 56,
+              "newLine": 70,
+              "text": "                orderEventProducer,"
+            },
+            {
+              "type": "del",
+              "oldLine": 57,
+              "newLine": null,
+              "text": "                props"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 71,
+              "text": "                props,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 72,
+              "text": "                objectMapper"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 58,
+              "newLine": 73,
+              "text": "        );"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 59,
+              "newLine": 74,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 60,
+              "newLine": 75,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,3 +197,4 @@ OrderServiceTest (fields/preamble)",
+          "section": "OrderServiceTest (fields/preamble)",
+          "symbol": "OrderServiceTest (fields/preamble)",
+          "oldStart": 182,
+          "oldCount": 3,
+          "newStart": 197,
+          "newCount": 4,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 182,
+              "newLine": 197,
+              "text": "        verify(orderMapper).insert(any(Order.class));"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 183,
+              "newLine": 198,
+              "text": "        verify(orderEventProducer).publish(any(Order.class), eq(\"ORDER_CREATED\"));"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 184,
+              "newLine": 199,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 200,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 19,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +201,14 @@ OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit",
+          "section": "OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit",
+          "symbol": "OrderServiceTest#refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 201,
+          "newCount": 14,
+          "additions": 14,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 201,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 202,
+              "text": "    void refundOrder_whenPaidOrderOwnedByUser_transitsToRefundedAndWritesAudit() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 203,
+              "text": "        Order refunded = paidOrder();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 204,
+              "text": "        refunded.setStatus(\"REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 205,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder(), refunded);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 206,
+              "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 207,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 208,
+              "text": "        Order result = orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"  商品破损  \", 47900L));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 209,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 210,
+              "text": "        assertThat(result.getStatus()).isEqualTo(\"REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 211,
+              "text": "        verify(orderMapper).updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 212,
+              "text": "        verify(orderEventLogMapper).insert(any(OrderEventLog.class));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 213,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 214,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +215,13 @@ OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite",
+          "section": "OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite",
+          "symbol": "OrderServiceTest#refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 215,
+          "newCount": 13,
+          "additions": 13,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 215,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 216,
+              "text": "    void refundOrder_whenAmountExceedsTotalAmount_throwsParamInvalidWithoutAnyWrite() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 217,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 218,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 219,
+              "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47901L)))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 220,
+              "text": "                .isInstanceOf(BizException.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 221,
+              "text": "                .extracting(\"errorCode\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 222,
+              "text": "                .isEqualTo(ErrorCode.PARAM_INVALID);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 223,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 224,
+              "text": "        verify(orderMapper, never()).updateStatusIfMatch(any(), any(), any());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 225,
+              "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 226,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 227,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 21,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +228,15 @@ OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit",
+          "section": "OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit",
+          "symbol": "OrderServiceTest#refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 228,
+          "newCount": 15,
+          "additions": 15,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 228,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 229,
+              "text": "    void refundOrder_whenConditionalUpdateMatchesNothing_throwsInvalidOrderStatusWithoutAudit() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 230,
+              "text": "        Order pending = paidOrder();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 231,
+              "text": "        pending.setStatus(\"PENDING_PAYMENT\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 232,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(pending);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 233,
+              "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(0);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 234,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 235,
+              "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 236,
+              "text": "                .isInstanceOf(BizException.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 237,
+              "text": "                .extracting(\"errorCode\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 238,
+              "text": "                .isEqualTo(ErrorCode.INVALID_ORDER_STATUS);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 239,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 240,
+              "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 241,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 242,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 22,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +243,13 @@ OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite",
+          "section": "OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite",
+          "symbol": "OrderServiceTest#refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 243,
+          "newCount": 13,
+          "additions": 13,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 243,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 244,
+              "text": "    void refundOrder_whenOrderBelongsToOtherUser_throwsForbiddenWithoutAnyWrite() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 245,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 246,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 247,
+              "text": "        assertThatThrownBy(() -> orderService.refundOrder(\"buyer-2\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 248,
+              "text": "                .isInstanceOf(BizException.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 249,
+              "text": "                .extracting(\"errorCode\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 250,
+              "text": "                .isEqualTo(ErrorCode.FORBIDDEN);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 251,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 252,
+              "text": "        verify(orderMapper, never()).updateStatusIfMatch(any(), any(), any());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 253,
+              "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 254,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 255,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 23,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +256,32 @@ OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects",
+          "section": "OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects",
+          "symbol": "OrderServiceTest#refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 256,
+          "newCount": 32,
+          "additions": 32,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 256,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 257,
+              "text": "    void refundOrder_whenSucceeded_persistsTrimmedRefundPayloadWithoutInventoryCouponOrMqSideEffects() throws Exception {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 258,
+              "text": "        Order refunded = paidOrder();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 259,
+              "text": "        refunded.setStatus(\"REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 260,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder(), refunded);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 261,
+              "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 262,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 263,
+              "text": "        orderService.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"  商品破损  \", 47900L));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 264,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 265,
+              "text": "        ArgumentCaptor<OrderEventLog> captor = ArgumentCaptor.forClass(OrderEventLog.class);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 266,
+              "text": "        verify(orderEventLogMapper).insert(captor.capture());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 267,
+              "text": "        OrderEventLog audit = captor.getValue();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 268,
+              "text": "        assertThat(audit.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 269,
+              "text": "        assertThat(audit.getEventId()).isNotBlank();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 270,
+              "text": "        assertThat(audit.getOrderNo()).isEqualTo(\"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 271,
+              "text": "        assertThat(audit.getConsumedAt()).isNotNull();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 272,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 273,
+              "text": "        OrderEventMessage payload = objectMapper.readValue(audit.getPayload(), OrderEventMessage.class);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 274,
+              "text": "        assertThat(payload.getEventId()).isEqualTo(audit.getEventId());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 275,
+              "text": "        assertThat(payload.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 276,
+              "text": "        assertThat(payload.getOrderNo()).isEqualTo(\"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 277,
+              "text": "        assertThat(payload.getUserId()).isEqualTo(\"buyer-1\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 278,
+              "text": "        assertThat(payload.getRefundReason()).isEqualTo(\"商品破损\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 279,
+              "text": "        assertThat(payload.getRefundAmountCents()).isEqualTo(47900L);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 280,
+              "text": "        assertThat(payload.getTotalAmountCents()).isEqualTo(47900L);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 281,
+              "text": "        assertThat(payload.getOccurredAt()).isNotBlank();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 282,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 283,
+              "text": "        verify(productMapper, never()).restoreStock(anyString(), anyInt());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 284,
+              "text": "        verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 285,
+              "text": "        verify(orderEventProducer, never()).publish(any(), any());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 286,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 287,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 24,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +288,17 @@ OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit",
+          "section": "OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit",
+          "symbol": "OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 288,
+          "newCount": 17,
+          "additions": 17,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 288,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 289,
+              "text": "    void refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit() throws Exception {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 290,
+              "text": "        ObjectMapper brokenMapper = mock(ObjectMapper.class);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 291,
+              "text": "        when(brokenMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException(\"boom\") { });"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 292,
+              "text": "        OrderService service = new OrderService(orderMapper, productMapper, orderEventLogMapper,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 293,
+              "text": "                pricingRiskRpcGateway, orderEventProducer, new OrderHubProperties(), brokenMapper);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 294,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 295,
+              "text": "        when(orderMapper.updateStatusIfMatch(\"ORD-PAID-001\", \"PAID\", \"REFUNDED\")).thenReturn(1);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 296,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 297,
+              "text": "        assertThatThrownBy(() -> service.refundOrder(\"buyer-1\", \"ORD-PAID-001\", refundRequest(\"商品破损\", 47900L)))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 298,
+              "text": "                .isInstanceOf(BizException.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 299,
+              "text": "                .extracting(\"errorCode\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 300,
+              "text": "                .isEqualTo(ErrorCode.INTERNAL_ERROR);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 301,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 302,
+              "text": "        verify(orderEventLogMapper, never()).insert(any(OrderEventLog.class));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 303,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 304,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 25,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +305,44 @@ OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder",
+          "section": "OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder",
+          "symbol": "OrderServiceTest#getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 305,
+          "newCount": 44,
+          "additions": 44,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 305,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 306,
+              "text": "    void getOrderTimeline_whenEventsPresent_mapsStructuredItemsInIdOrder() throws Exception {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 307,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 308,
+              "text": "        when(orderEventLogMapper.selectList(any())).thenReturn(List.of("
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 309,
+              "text": "                auditRow(1L, \"ORDER_CREATED\", objectMapper.writeValueAsString(OrderEventMessage.builder()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 310,
+              "text": "                        .eventId(\"evt-1\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 311,
+              "text": "                        .orderNo(\"ORD-PAID-001\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 312,
+              "text": "                        .eventType(\"ORDER_CREATED\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 313,
+              "text": "                        .totalAmountCents(47900L)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 314,
+              "text": "                        .occurredAt(\"2026-12-05T02:00:00Z\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 315,
+              "text": "                        .build())),"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 316,
+              "text": "                auditRow(2L, \"ORDER_PAID\", objectMapper.writeValueAsString(OrderEventMessage.builder()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 317,
+              "text": "                        .eventId(\"evt-2\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 318,
+              "text": "                        .orderNo(\"ORD-PAID-001\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 319,
+              "text": "                        .eventType(\"ORDER_PAID\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 320,
+              "text": "                        .totalAmountCents(47900L)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 321,
+              "text": "                        .occurredAt(\"2026-12-05T02:05:00Z\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 322,
+              "text": "                        .build())),"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 323,
+              "text": "                auditRow(3L, \"ORDER_REFUNDED\", objectMapper.writeValueAsString(OrderEventMessage.builder()"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 324,
+              "text": "                        .eventId(\"evt-3\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 325,
+              "text": "                        .orderNo(\"ORD-PAID-001\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 326,
+              "text": "                        .eventType(\"ORDER_REFUNDED\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 327,
+              "text": "                        .totalAmountCents(47900L)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 328,
+              "text": "                        .refundReason(\"商品破损\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 329,
+              "text": "                        .refundAmountCents(47900L)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 330,
+              "text": "                        .occurredAt(\"2026-12-05T02:10:00Z\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 331,
+              "text": "                        .build()))));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 332,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 333,
+              "text": "        List<OrderTimelineItem> timeline = orderService.getOrderTimeline(\"buyer-1\", \"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 334,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 335,
+              "text": "        assertThat(timeline).hasSize(3);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 336,
+              "text": "        assertThat(timeline.get(0).getEventType()).isEqualTo(\"ORDER_CREATED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 337,
+              "text": "        assertThat(timeline.get(0).getSummary()).isEqualTo(\"订单已创建\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 338,
+              "text": "        assertThat(timeline.get(0).getAmountCents()).isEqualTo(47900L);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 339,
+              "text": "        assertThat(timeline.get(0).getReason()).isNull();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 340,
+              "text": "        assertThat(timeline.get(1).getSummary()).isEqualTo(\"订单已支付\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 341,
+              "text": "        OrderTimelineItem latest = timeline.get(2);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 342,
+              "text": "        assertThat(latest.getEventType()).isEqualTo(\"ORDER_REFUNDED\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 343,
+              "text": "        assertThat(latest.getSummary()).isEqualTo(\"订单已退款\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 344,
+              "text": "        assertThat(latest.getReason()).isEqualTo(\"商品破损\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 345,
+              "text": "        assertThat(latest.getAmountCents()).isEqualTo(47900L);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 346,
+              "text": "        assertThat(latest.getOccurredAt()).isEqualTo(\"2026-12-05T02:10:00Z\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 347,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 348,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 26,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +349,19 @@ OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing",
+          "section": "OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing",
+          "symbol": "OrderServiceTest#getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 349,
+          "newCount": 19,
+          "additions": 19,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 349,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 350,
+              "text": "    void getOrderTimeline_whenPayloadMalformed_fallsBackToLogColumnsInsteadOfFailing() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 351,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 352,
+              "text": "        OrderEventLog dirty = auditRow(1L, \"ORDER_PAID\", \"{not-json\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 353,
+              "text": "        dirty.setConsumedAt(LocalDateTime.of(2026, 12, 5, 12, 0, 0));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 354,
+              "text": "        when(orderEventLogMapper.selectList(any())).thenReturn(List.of(dirty));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 355,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 356,
+              "text": "        List<OrderTimelineItem> timeline = orderService.getOrderTimeline(\"buyer-1\", \"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 357,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 358,
+              "text": "        assertThat(timeline).hasSize(1);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 359,
+              "text": "        OrderTimelineItem item = timeline.get(0);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 360,
+              "text": "        assertThat(item.getEventType()).isEqualTo(\"ORDER_PAID\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 361,
+              "text": "        assertThat(item.getSummary()).isEqualTo(\"ORDER_PAID\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 362,
+              "text": "        assertThat(item.getOccurredAt()).isEqualTo("
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 363,
+              "text": "                LocalDateTime.of(2026, 12, 5, 12, 0, 0).atZone(ZoneId.systemDefault()).toInstant().toString());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 364,
+              "text": "        assertThat(item.getAmountCents()).isNull();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 365,
+              "text": "        assertThat(item.getReason()).isNull();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 366,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 367,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 27,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +368,12 @@ OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents",
+          "section": "OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents",
+          "symbol": "OrderServiceTest#getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 368,
+          "newCount": 12,
+          "additions": 12,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 368,
+              "text": "    @Test"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 369,
+              "text": "    void getOrderTimeline_whenOrderBelongsToOtherUser_throwsForbiddenWithoutQueryingEvents() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 370,
+              "text": "        when(orderMapper.selectOne(any())).thenReturn(paidOrder());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 371,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 372,
+              "text": "        assertThatThrownBy(() -> orderService.getOrderTimeline(\"buyer-2\", \"ORD-PAID-001\"))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 373,
+              "text": "                .isInstanceOf(BizException.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 374,
+              "text": "                .extracting(\"errorCode\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 375,
+              "text": "                .isEqualTo(ErrorCode.FORBIDDEN);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 376,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 377,
+              "text": "        verify(orderEventLogMapper, never()).selectList(any());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 378,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 379,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 28,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +380,11 @@ OrderServiceTest#paidOrder",
+          "section": "OrderServiceTest#paidOrder",
+          "symbol": "OrderServiceTest#paidOrder",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 380,
+          "newCount": 11,
+          "additions": 11,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 380,
+              "text": "    private static Order paidOrder() {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 381,
+              "text": "        Order order = new Order();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 382,
+              "text": "        order.setOrderNo(\"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 383,
+              "text": "        order.setUserId(\"buyer-1\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 384,
+              "text": "        order.setSku(\"SKU-1001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 385,
+              "text": "        order.setQuantity(1);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 386,
+              "text": "        order.setTotalAmountCents(47900L);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 387,
+              "text": "        order.setStatus(\"PAID\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 388,
+              "text": "        return order;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 389,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 390,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 29,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -182,0 +391,7 @@ OrderServiceTest#refundRequest",
+          "section": "OrderServiceTest#refundRequest",
+          "symbol": "OrderServiceTest#refundRequest",
+          "oldStart": 182,
+          "oldCount": 0,
+          "newStart": 391,
+          "newCount": 7,
+          "additions": 7,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 391,
+              "text": "    private static RefundOrderRequest refundRequest(String reason, Long refundAmountCents) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 392,
+              "text": "        RefundOrderRequest request = new RefundOrderRequest();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 393,
+              "text": "        request.setReason(reason);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 394,
+              "text": "        request.setRefundAmountCents(refundAmountCents);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 395,
+              "text": "        return request;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 396,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 397,
+              "text": ""
+            }
+          ]
+        },
+        {
+          "id": 30,
+          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+          "header": "@@ -185,1 +398,10 @@ OrderServiceTest#auditRow",
+          "section": "OrderServiceTest#auditRow",
+          "symbol": "OrderServiceTest#auditRow",
+          "oldStart": 185,
+          "oldCount": 1,
+          "newStart": 398,
+          "newCount": 10,
+          "additions": 9,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 398,
+              "text": "    private static OrderEventLog auditRow(long id, String eventType, String payload) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 399,
+              "text": "        OrderEventLog row = new OrderEventLog();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 400,
+              "text": "        row.setId(id);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 401,
+              "text": "        row.setEventId(\"evt-\" + id);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 402,
+              "text": "        row.setOrderNo(\"ORD-PAID-001\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 403,
+              "text": "        row.setEventType(eventType);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 404,
+              "text": "        row.setPayload(payload);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 405,
+              "text": "        return row;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 406,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 185,
+              "newLine": 407,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java",
+      "oldPath": null,
+      "status": "ADDED",
+      "additions": 18,
+      "deletions": 0,
+      "hunks": [
+        {
+          "id": 31,
+          "file": "order-service/src/main/java/com/company/orderhub/dto/OrderTimelineItem.java",
+          "header": "@@ -0,0 +1,18 @@ (new file)",
+          "section": "(new file)",
+          "symbol": "",
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 18,
+          "additions": 18,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 1,
+              "text": "package com.company.orderhub.dto;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 2,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 3,
+              "text": "import lombok.AllArgsConstructor;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 4,
+              "text": "import lombok.Builder;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 5,
+              "text": "import lombok.Data;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 6,
+              "text": "import lombok.NoArgsConstructor;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 7,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 8,
+              "text": "@Data"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 9,
+              "text": "@Builder"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 10,
+              "text": "@NoArgsConstructor"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 11,
+              "text": "@AllArgsConstructor"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 12,
+              "text": "public class OrderTimelineItem {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 13,
+              "text": "    private String eventType;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 14,
+              "text": "    private String occurredAt;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 15,
+              "text": "    private String summary;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 16,
+              "text": "    private Long amountCents;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 17,
+              "text": "    private String reason;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 18,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java",
+      "oldPath": null,
+      "status": "ADDED",
+      "additions": 19,
+      "deletions": 0,
+      "hunks": [
+        {
+          "id": 32,
+          "file": "order-service/src/main/java/com/company/orderhub/dto/RefundOrderRequest.java",
+          "header": "@@ -0,0 +1,19 @@ (new file)",
+          "section": "(new file)",
+          "symbol": "",
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 19,
+          "additions": 19,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 1,
+              "text": "package com.company.orderhub.dto;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 2,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 3,
+              "text": "import jakarta.validation.constraints.Min;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 4,
+              "text": "import jakarta.validation.constraints.NotBlank;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 5,
+              "text": "import jakarta.validation.constraints.NotNull;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 6,
+              "text": "import jakarta.validation.constraints.Size;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 7,
+              "text": "import lombok.Data;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 8,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 9,
+              "text": "@Data"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 10,
+              "text": "public class RefundOrderRequest {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 11,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 12,
+              "text": "    @NotBlank(message = \"退款原因不能为空\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 13,
+              "text": "    @Size(max = 120, message = \"退款原因不能超过 120 个字符\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 14,
+              "text": "    private String reason;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 15,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 16,
+              "text": "    @NotNull(message = \"退款金额不能为空\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 17,
+              "text": "    @Min(value = 1, message = \"退款金额必须大于 0\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 18,
+              "text": "    private Long refundAmountCents;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 19,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

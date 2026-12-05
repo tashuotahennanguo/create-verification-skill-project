@@ -11,7 +11,10 @@ import com.company.common.rpc.RiskCheckResponse;
 import com.company.orderhub.client.PricingRiskRpcGateway;
 import com.company.orderhub.config.OrderHubProperties;
 import com.company.orderhub.dto.CreateOrderRequest;
+import com.company.orderhub.dto.OrderEventMessage;
+import com.company.orderhub.dto.OrderTimelineItem;
 import com.company.orderhub.dto.PageResult;
+import com.company.orderhub.dto.RefundOrderRequest;
 import com.company.orderhub.entity.Order;
 import com.company.orderhub.entity.OrderEventLog;
 import com.company.orderhub.entity.Product;
@@ -19,6 +22,8 @@ import com.company.orderhub.mapper.OrderEventLogMapper;
 import com.company.orderhub.mapper.OrderMapper;
 import com.company.orderhub.mapper.ProductMapper;
 import com.company.orderhub.mq.OrderEventProducer;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,7 +32,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
@@ -46,6 +53,7 @@ public class OrderService {
     private final PricingRiskRpcGateway pricingRiskRpcGateway;
     private final OrderEventProducer orderEventProducer;
     private final OrderHubProperties properties;
+    private final ObjectMapper objectMapper;
 
     @Transactional(rollbackFor = Exception.class)
     public Order createOrder(String userId, String idempotencyKey, CreateOrderRequest request) {
@@ -198,6 +206,111 @@ public class OrderService {
         return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()
                 .eq(OrderEventLog::getOrderNo, orderNo)
                 .orderByAsc(OrderEventLog::getId));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Order refundOrder(String userId, String orderNo, RefundOrderRequest request) {
+        Order order = getOrder(userId, orderNo);
+        if (request.getRefundAmountCents() > order.getTotalAmountCents()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "退款金额不能超过订单实付金额");
+        }
+        // 条件更新是唯一并发闸门：非 PAID 或已被并发退款时影响行数为 0，不再恢复库存/释放优惠券
+        int updated = orderMapper.updateStatusIfMatch(orderNo, "PAID", "REFUNDED");
+        if (updated == 0) {
+            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,
+                    "只有 PAID 状态的订单可以退款，当前状态: " + order.getStatus());
+        }
+
+        String eventId = UUID.randomUUID().toString().replace("-", "");
+        OrderEventMessage message = OrderEventMessage.builder()
+                .eventId(eventId)
+                .orderNo(order.getOrderNo())
+                .userId(order.getUserId())
+                .sku(order.getSku())
+                .quantity(order.getQuantity())
+                .eventType("ORDER_REFUNDED")
+                .totalAmountCents(order.getTotalAmountCents())
+                .refundReason(request.getReason().trim())
+                .refundAmountCents(request.getRefundAmountCents())
+                .occurredAt(Instant.now().toString())
+                .build();
+
+        String payload;
+        try {
+            payload = objectMapper.writeValueAsString(message);
+        } catch (JsonProcessingException ex) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "退款审计序列化失败");
+        }
+
+        OrderEventLog audit = new OrderEventLog();
+        audit.setEventId(eventId);
+        audit.setOrderNo(orderNo);
+        audit.setEventType("ORDER_REFUNDED");
+        audit.setPayload(payload);
+        audit.setConsumedAt(LocalDateTime.now());
+        orderEventLogMapper.insert(audit);
+
+        return getOrder(userId, orderNo);
+    }
+
+    public List<OrderTimelineItem> getOrderTimeline(String userId, String orderNo) {
+        getOrder(userId, orderNo);
+        return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()
+                        .eq(OrderEventLog::getOrderNo, orderNo)
+                        .orderByAsc(OrderEventLog::getId))
+                .stream()
+                .map(this::toTimelineItem)
+                .toList();
+    }
+
+    private OrderTimelineItem toTimelineItem(OrderEventLog audit) {
+        OrderEventMessage payload = parsePayload(audit.getPayload());
+        String eventType = payload != null && StringUtils.hasText(payload.getEventType())
+                ? payload.getEventType() : audit.getEventType();
+        String occurredAt = payload != null && StringUtils.hasText(payload.getOccurredAt())
+                ? payload.getOccurredAt()
+                : (audit.getConsumedAt() == null ? null
+                        : audit.getConsumedAt().atZone(ZoneId.systemDefault()).toInstant().toString());
+        boolean refunded = "ORDER_REFUNDED".equals(eventType);
+        Long amountCents = null;
+        String reason = null;
+        if (payload != null) {
+            amountCents = refunded ? payload.getRefundAmountCents() : payload.getTotalAmountCents();
+            reason = refunded ? payload.getRefundReason() : null;
+        }
+        return OrderTimelineItem.builder()
+                .eventType(eventType)
+                .occurredAt(occurredAt)
+                // 脏 payload 降级行不回填中文摘要，直接回显事件类型，避免用列值猜测语义
+                .summary(payload == null ? eventType : summarize(eventType))
+                .amountCents(amountCents)
+                .reason(reason)
+                .build();
+    }
+
+    private OrderEventMessage parsePayload(String payload) {
+        if (!StringUtils.hasText(payload)) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(payload, OrderEventMessage.class);
+        } catch (JsonProcessingException ex) {
+            log.warn("Malformed order event payload, fallback to log columns: {}", ex.getOriginalMessage());
+            return null;
+        }
+    }
+
+    private static String summarize(String eventType) {
+        if (eventType == null) {
+            return null;
+        }
+        return switch (eventType) {
+            case "ORDER_CREATED" -> "订单已创建";
+            case "ORDER_PAID" -> "订单已支付";
+            case "ORDER_CANCELLED" -> "订单已取消";
+            case "ORDER_REFUNDED" -> "订单已退款";
+            default -> eventType;
+        };
     }
 
     private void publishAfterCommit(Order order, String eventType) {

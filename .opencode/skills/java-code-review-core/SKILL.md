@@ -45,6 +45,9 @@ metadata:
    - 识别假单测（无业务结果断言、仅 `verify(mock)` 不校验参数、异常分支漏测无副作用断言）。
 5. **去 AI 味与可维护性审计（Slop Audit）**：
    - 对照 `java-anti-slop` 检查：是否存在单实现多余接口/工厂模式、重复造轮子未复用仓库现有组件、大量翻译式废话注释、内部私有方法堆砌无意义判空、或与同包老代码画风严重割裂。
+6. **存量影响面追踪（Blast Radius）与失败模式推演（Failure Modes）**：
+   - **存量影响面**：对本次修改到的每个既有共享 DTO、公共方法、枚举或配置，主动检索全仓调用方，核实向后兼容性与是否回归测试，写入 `impactAnalysis`；
+   - **失败模式推演**：站在资深 Reviewer 视角，针对本次改动逐一推演“并发竞态、越权、参数越界、序列化/外部依赖失败、历史脏数据、DB 异常回滚”时的真实系统行为与代码/测试证据，写入 `failureModes`（若发现某个高风险故障场景既无防护也无单测，直接记为 P0/P1）。
 
 ## 3. 第二阶段：Judge 上下文验真与降噪（关键步骤）
 
@@ -73,4 +76,4 @@ metadata:
 - 无 P0/P1，存在 P2 → `VERDICT: PASS_WITH_COMMENTS`
 - 全部清零 → `VERDICT: PASS`
 
-完成全部 Judge 验真后，使用 `cr-brief-generator` 产出最终《CR 导读卡》。
+完成全部 Judge 验真后，使用 `cr-brief-generator` 同步产出 `review-data.json`（用于渲染本地交互式 `cr-review.html`）与《CR 导读卡》`cr-brief.md` 正文。
