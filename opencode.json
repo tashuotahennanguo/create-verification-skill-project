@@ -6,7 +6,10 @@
       "create-verification-skill": "ask",
       "maintain-verification-skill": "ask",
       "run-verification": "allow",
-      "verify-*": "allow"
+      "verify-*": "allow",
+      "spec-dev": "allow",
+      "java-*": "allow",
+      "cr-brief-generator": "allow"
     }
   }
 }
