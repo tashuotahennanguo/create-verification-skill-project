@@ -20,4 +20,7 @@ public class CreateProductRequest {
     @NotNull(message = "初始库存不能为空")
     @Min(value = 0, message = "初始库存不能为负数")
     private Integer stock;
+
+    @Min(value = 0, message = "安全库存不能为负数")
+    private Integer safetyStock;
 }

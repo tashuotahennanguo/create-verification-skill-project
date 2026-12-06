@@ -1,0 +1,120 @@
+# Diff Hunk Index v3 (create-verification-skill-project @ master base=fdfa05b head=fdfa05b)
+# Files: 17 | Hunks: 82 | +645 / -24 | MethodSplit: True
+
+# === PRECHECK (Deterministic Script Facts) ===
+# AuditScope: SPLIT | Round1Scope: SPLIT (prodFiles=14 > 6; effectiveHunks=78 > 35)
+# Sizing: prodFiles=14, testFiles=3, effectiveHunks=78, lines=669, modules=[order-common, order-service]
+# SurefireGate: FRESH_PASS | total=59, passed=59, failures=0, errors=0, skipped=0 | reportTime=2026-12-06 20:12:08
+# ContractLock: OK (locked=2)
+# PomModified: NO
+# RuleFiles (local-first): CONSTITUTION.md(root), AGENTS.md(root), RULE.md(root) | customRegexRules=0
+# RedlineHits: 0
+# TestDeletionWatch: 6 deleted assertion/test lines (严查是否削弱旧测试)
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL124 (HUNK #28) -> verify(productMapper, never()).deductStock(any(), eq(1));
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL190 (HUNK #32) -> verify(productMapper, never()).deductStock(anyString(), anyInt());
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL240 (HUNK #34) -> verify(productMapper, never()).deductStock(anyString(), anyInt());
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL551 (HUNK #44) -> verify(productMapper, never()).deductStock(anyString(), anyInt());
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL583 (HUNK #46) -> verify(productMapper, never()).deductStock(anyString(), anyInt());
+#   [DEL] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java:oldL613 (HUNK #48) -> verify(productMapper, never()).deductStock(anyString(), anyInt());
+# AcDisplayNameCoverage: AC-1(OK:1), AC-2(OK:1), AC-3(OK:1), AC-4(OK:1), AC-5(OK:1), AC-6(OK:1), AC-7(OK:2), AC-8(OK:1), AC-9(OK:1), AC-10(OK:2), AC-11(OK:1), AC-12(OK:1), AC-13(OK:2), AC-14(OK:1), AC-15(OK:1), AC-16(OK:1), AC-17(OK:1), AC-18(OK:2), AC-19(OK:1)
+# === END PRECHECK ===
+
+FILE [MODIFIED] order-common/src/main/java/com/company/common/api/ErrorCode.java (+1/-0)
+  HUNK #1: L14-L20 (+1/-0) | ErrorCode (fields/preamble)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/controller/OrderController.java (+5/-0)
+  HUNK #2: L45-L55 (+5/-0) | OrderController#closeExpiredOrders
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java (+3/-0)
+  HUNK #3: L20-L26 (+3/-0) | CreateProductRequest (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/entity/Order.java (+1/-0)
+  HUNK #4: L24-L30 (+1/-0) | Order (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/entity/Product.java (+1/-0)
+  HUNK #5: L16-L22 (+1/-0) | Product (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java (+12/-1)
+  HUNK #6: L5-L11 (+1/-0) | OrderMapper (imports) [boilerplate]
+  HUNK #7: L13-L19 (+3/-1) | OrderMapper#sumRecentValidOrderAmountCents
+  HUNK #8: L23-L25 (+3/-0) | OrderMapper#updateStatusToPaidIfNotExpired
+  HUNK #9: L26-L28 (+3/-0) | OrderMapper#selectExpiredPendingOrders
+  HUNK #10: L29-L31 (+2/-0) | OrderMapper#cancelExpiredIfPending
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java (+2/-0)
+  HUNK #11: L8-L14 (+2/-0) | ProductMapper#deductStockAboveSafety
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/OrderService.java (+46/-4)
+  HUNK #12: L55-L61 (+1/-0) | OrderService (fields/preamble) [boilerplate]
+  HUNK #13: L113-L119 (+1/-1) | OrderService#createOrder
+  HUNK #14: L146-L152 (+1/-0) | OrderService#createOrder
+  HUNK #15: L176-L185 (+4/-1) | OrderService#previewOrder
+  HUNK #16: L250-L262 (+6/-1) | OrderService#payOrder
+  HUNK #17: L265-L299 (+29/-0) | OrderService#closeExpiredOrders
+  HUNK #18: L421-L427 (+1/-0) | OrderService#summarize
+  HUNK #19: L444-L452 (+3/-1) | OrderService#recentValidAmount
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/ProductService.java (+2/-0)
+  HUNK #20: L58-L65 (+2/-0) | ProductService#createProduct
+FILE [MODIFIED] order-service/src/main/resources/mapper/OrderMapper.xml (+34/-2)
+  HUNK #21: L6-L12 (+1/-1)
+  HUNK #22: L17-L27 (+4/-1)
+  HUNK #23: L31-L63 (+29/-0)
+FILE [MODIFIED] order-service/src/main/resources/mapper/ProductMapper.xml (+8/-0)
+  HUNK #24: L11-L24 (+8/-0)
+FILE [MODIFIED] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java (+315/-16)
+  HUNK #25: L23-L53 (+7/-0) | OrderServiceTest (imports) [boilerplate]
+  HUNK #26: L64-L71 (+2/-0) | OrderServiceTest (fields/preamble) [boilerplate]
+  HUNK #27: L81-L88 (+2/-1) | OrderServiceTest#setUp
+  HUNK #28: L131-L137 (+1/-1) | OrderServiceTest#createOrder_whenRiskRejected_throwsRiskRejectedWithoutDeductingStock
+  HUNK #29: L138-L142 (+1/-0) | OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows
+  HUNK #30: L155-L161 (+1/-1) | OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows
+  HUNK #31: L174-L180 (+1/-0) | OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows
+  HUNK #32: L199-L205 (+1/-1) | OrderServiceTest#createOrder_whenPricingRpcFails_compensatesCouponWithRealOrderNoAndRethrows
+  HUNK #33: L215-L221 (+1/-1) | OrderServiceTest#createOrder_whenDeductStockThrows_compensatesCouponWithRealOrderNoAndRethrows
+  HUNK #34: L249-L255 (+1/-1) | OrderServiceTest#createOrder_whenCouponInvalid_rejectsWithoutCompensationRpc
+  HUNK #35: L256-L260 (+1/-0) | OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing
+  HUNK #36: L264-L270 (+1/-1) | OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing
+  HUNK #37: L274-L280 (+1/-1) | OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing
+  HUNK #38: L297-L309 (+7/-0) | OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing
+  HUNK #39: L315-L321 (+1/-0) | OrderServiceTest#createOrder_happyPath_persistsAndPublishesEvent
+  HUNK #40: L334-L340 (+1/-1) | OrderServiceTest#createOrder_happyPath_persistsAndPublishesEvent
+  HUNK #41: L353-L360 (+2/-0) | OrderServiceTest#createOrder_happyPath_persistsAndPublishesEvent
+  HUNK #42: L451-L457 (+1/-1) | OrderServiceTest#refundOrder_whenAuditSerializationFails_throwsInternalErrorWithoutInsertingAudit
+  HUNK #43: L541-L547 (+1/-1) | OrderServiceTest#previewOrder_whenEverythingPasses_returnsAmountsAndConclusionsWithoutSideEffects
+  HUNK #44: L571-L579 (+1/-1) | OrderServiceTest#previewOrder_whenEverythingPasses_returnsAmountsAndConclusionsWithoutSideEffects
+  HUNK #45: L580-L587 (+2/-1) | OrderServiceTest#previewOrder_whenRiskRejected_returnsDecisionWithAmountsWithoutSideEffects
+  HUNK #46: L604-L614 (+5/-1) | OrderServiceTest#previewOrder_whenRiskRejected_returnsDecisionWithAmountsWithoutSideEffects
+  HUNK #47: L617-L623 (+1/-1) | OrderServiceTest#previewOrder_whenCouponInvalid_returnsZeroDiscountConclusionWithoutSideEffects
+  HUNK #48: L638-L644 (+1/-1) | OrderServiceTest#previewOrder_whenCouponInvalid_returnsZeroDiscountConclusionWithoutSideEffects
+  HUNK #49: L695-L714 (+17/-0) | OrderServiceTest#previewOrder_whenAvailableStockBelowQuantity_throwsInsufficientStockWithoutRpc
+  HUNK #50: L715-L738 (+24/-0) | OrderServiceTest#previewOrder_whenQuantityEqualsAvailableStock_entersRpcOrchestration
+  HUNK #51: L739-L765 (+27/-0) | OrderServiceTest#createOrder_setsExpiresAtFromAutoCancelMinutesRule
+  HUNK #52: L766-L782 (+17/-0) | OrderServiceTest#payOrder_whenOrderAlreadyExpired_throwsOrderExpiredWithoutPublishing
+  HUNK #53: L783-L798 (+16/-0) | OrderServiceTest#payOrder_whenNotExpired_marksPaidAndPublishesOrderPaid
+  HUNK #54: L799-L813 (+15/-0) | OrderServiceTest#payOrder_whenExpiresAtNull_marksPaidAndPublishesOrderPaid
+  HUNK #55: L814-L828 (+15/-0) | OrderServiceTest#payOrder_whenStatusNotPendingPayment_throwsInvalidOrderStatus
+  HUNK #56: L829-L844 (+16/-0) | OrderServiceTest#payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate
+  HUNK #57: L845-L866 (+22/-0) | OrderServiceTest#getOrderTimeline_whenOrderExpiredEvent_presentsChineseSummary
+  HUNK #58: L867-L887 (+21/-0) | OrderServiceTest#closeExpiredOrders_whenCloseOneReturnsTrueThenFalse_countsOnlyClosedOrders
+  HUNK #59: L888-L906 (+19/-0) | OrderServiceTest#closeExpiredOrders_whenOneCloseThrows_continuesWithNextOrder
+  HUNK #60: L907-L921 (+15/-0) | OrderServiceTest#closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne
+  HUNK #61: L922-L928 (+7/-0) | OrderServiceTest#closeExpiredOrders_hasNoTransactionalAnnotation
+  HUNK #62: L929-L944 (+16/-0) | OrderServiceTest#closeExpiredOrders_whenLimitOutOfRange_throwsParamInvalidWithoutScanning
+  HUNK #63: L945-L957 (+13/-0) | OrderServiceTest#expiredOrder
+  HUNK #64: L958-L968 (+11/-0) | OrderServiceTest#pendingOrder
+FILE [MODIFIED] sql/init.sql (+4/-1)
+  HUNK #65: L14-L20 (+1/-0) | CREATE TABLE IF NOT EXISTS `t_product` (
+  HUNK #66: L67-L81 (+3/-1) | CREATE TABLE IF NOT EXISTS `t_order` (
+FILE [ADDED] order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java (+31/-0)
+  HUNK #67: L1-L31 (+31/-0) | ExpiredOrderCloser#closeOne
+FILE [ADDED] order-service/src/test/java/com/company/orderhub/service/ExpiredOrderCloserTest.java (+72/-0)
+  HUNK #68: L1-L31 (+31/-0) | ExpiredOrderCloserTest (fields/preamble)
+  HUNK #69: L32-L36 (+5/-0) | ExpiredOrderCloserTest#setUp
+  HUNK #70: L37-L49 (+13/-0) | ExpiredOrderCloserTest#closeOne_whenCasMisses_returnsFalseWithoutRestoringStock
+  HUNK #71: L50-L62 (+13/-0) | ExpiredOrderCloserTest#closeOne_whenCasHits_restoresStockAndReturnsTrue
+  HUNK #72: L63-L71 (+9/-0) | ExpiredOrderCloserTest#order
+  HUNK #73: L72-L72 (+1/-0) | ExpiredOrderCloserTest (fields/preamble)
+FILE [ADDED] order-service/src/test/java/com/company/orderhub/service/ProductServiceTest.java (+95/-0)
+  HUNK #74: L1-L29 (+29/-0) | ProductServiceTest (fields/preamble)
+  HUNK #75: L30-L34 (+5/-0) | ProductServiceTest#setUp
+  HUNK #76: L35-L47 (+13/-0) | ProductServiceTest#createProduct_whenSafetyStockOmitted_persistsZeroAndOnSale
+  HUNK #77: L48-L60 (+13/-0) | ProductServiceTest#createProduct_whenSafetyStockProvided_persistsGivenValue
+  HUNK #78: L61-L74 (+14/-0) | ProductServiceTest#adjustStock_whenNegativeDelta_deductsViaPlainDeductStockNotSafetyAware
+  HUNK #79: L75-L84 (+10/-0) | ProductServiceTest#createRequest
+  HUNK #80: L85-L94 (+10/-0) | ProductServiceTest#product
+  HUNK #81: L95-L95 (+1/-0) | ProductServiceTest (fields/preamble)
+FILE [ADDED] sql/migration_20261206_safety_stock_order_expiry.sql (+13/-0)
+  HUNK #82: L1-L13 (+13/-0) | (new file)

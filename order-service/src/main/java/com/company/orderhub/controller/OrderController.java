@@ -45,6 +45,11 @@ public class OrderController {
         return Result.ok(orderService.previewOrder(UserContext.getUserId(), request));
     }
 
+    @PostMapping("/close-expired")
+    public Result<Integer> closeExpiredOrders(@RequestParam(defaultValue = "50") int limit) {
+        return Result.ok(orderService.closeExpiredOrders(limit));
+    }
+
     @GetMapping
     public Result<PageResult<Order>> listOrders(
             @RequestParam(required = false) String status,

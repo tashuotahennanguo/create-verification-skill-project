@@ -58,6 +58,8 @@ public class ProductService {
         product.setName(request.getName().trim());
         product.setPriceCents(request.getPriceCents());
         product.setStock(request.getStock());
+        // 安全库存可选，未传时按 0 落库（列 NOT NULL DEFAULT 0）
+        product.setSafetyStock(request.getSafetyStock() == null ? 0 : request.getSafetyStock());
         product.setStatus("ON_SALE");
         productMapper.insert(product);
         return getBySku(sku);

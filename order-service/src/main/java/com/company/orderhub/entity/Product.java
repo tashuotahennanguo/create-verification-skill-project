@@ -16,6 +16,7 @@ public class Product {
     private String name;
     private Long priceCents;
     private Integer stock;
+    private Integer safetyStock;
     private String status;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

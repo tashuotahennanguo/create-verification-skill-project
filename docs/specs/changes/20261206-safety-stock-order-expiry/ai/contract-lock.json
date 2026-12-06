@@ -1,0 +1,8 @@
+{
+  "baseCommit": "fdfa05b3b60a74cc5beeda58819e98a6cf371f7d",
+  "lockedAt": "2026-12-06 20:04:44",
+  "files": {
+    "docs/specs/changes/20261206-safety-stock-order-expiry/design.md": "a882746d0d8499fbe329d263873e9994deabc5423b2044c45dbd76af179eea57",
+    "docs/specs/changes/20261206-safety-stock-order-expiry/ai/spec.md": "407a297e649f0e05e3e478e6e7dfbaf3dbf59e3fd311573a24fc3390c8de474f"
+  }
+}

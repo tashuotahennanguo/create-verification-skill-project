@@ -11,6 +11,14 @@
           AND stock &gt;= #{quantity}
     </update>
 
+    <update id="deductStockAboveSafety">
+        UPDATE t_product
+        SET stock = stock - #{quantity}
+        WHERE sku = #{sku}
+          AND status = 'ON_SALE'
+          AND stock - safety_stock &gt;= #{quantity}
+    </update>
+
     <update id="restoreStock">
         UPDATE t_product
         SET stock = stock + #{quantity}

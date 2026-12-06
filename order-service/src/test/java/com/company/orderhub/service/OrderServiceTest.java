@@ -23,24 +23,31 @@ import com.company.orderhub.mq.OrderEventProducer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +64,8 @@ class OrderServiceTest {
     private PricingRiskRpcGateway pricingRiskRpcGateway;
     @Mock
     private OrderEventProducer orderEventProducer;
+    @Mock
+    private ExpiredOrderCloser expiredOrderCloser;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -72,7 +81,8 @@ class OrderServiceTest {
                 pricingRiskRpcGateway,
                 orderEventProducer,
                 props,
-                objectMapper
+                objectMapper,
+                expiredOrderCloser
         );
     }
 
@@ -121,11 +131,12 @@ class OrderServiceTest {
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.RISK_REJECTED);
 
-        verify(productMapper, never()).deductStock(any(), eq(1));
+        verify(productMapper, never()).deductStockAboveSafety(any(), eq(1));
         verify(orderEventProducer, never()).publish(any(), any());
     }
 
     @Test
+    @DisplayName("AC-2: 安全库存扣减未命中时按同一订单号退券且不落库")
     void createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows() {
         Product product = new Product();
         product.setSku("SKU-1003");
@@ -144,7 +155,7 @@ class OrderServiceTest {
                         .payableAmountCents(57800L)
                         .appliedCouponCode("SAVE20")
                         .build());
-        when(productMapper.deductStock("SKU-1003", 2)).thenReturn(0);
+        when(productMapper.deductStockAboveSafety("SKU-1003", 2)).thenReturn(0);
 
         CreateOrderRequest req = new CreateOrderRequest();
         req.setSku("SKU-1003");
@@ -163,6 +174,7 @@ class OrderServiceTest {
         assertThat(orderNoCaptor.getValue())
                 .isEqualTo(pricingCaptor.getValue().getOrderNo())
                 .matches("ORD-\\d{14}-[0-9A-Z]{6}");
+        verify(orderMapper, never()).insert(any(Order.class));
     }
 
     @Test
@@ -187,7 +199,7 @@ class OrderServiceTest {
         assertThat(orderNoCaptor.getValue())
                 .isEqualTo(pricingCaptor.getValue().getOrderNo())
                 .matches("ORD-\\d{14}-[0-9A-Z]{6}");
-        verify(productMapper, never()).deductStock(anyString(), anyInt());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
         verify(orderMapper, never()).insert(any(Order.class));
     }
 
@@ -203,7 +215,7 @@ class OrderServiceTest {
                         .payableAmountCents(47900L)
                         .appliedCouponCode("SAVE20")
                         .build());
-        when(productMapper.deductStock("SKU-1001", 1)).thenThrow(new RuntimeException("MySQL 连接重置"));
+        when(productMapper.deductStockAboveSafety("SKU-1001", 1)).thenThrow(new RuntimeException("MySQL 连接重置"));
 
         CreateOrderRequest req = createRequest("SKU-1001", 1, "SAVE20");
 
@@ -237,11 +249,12 @@ class OrderServiceTest {
 
         // 确定性业务拒绝在下游已回滚，退券反而会重复回补额度
         verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());
-        verify(productMapper, never()).deductStock(anyString(), anyInt());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
         verify(orderMapper, never()).insert(any(Order.class));
     }
 
     @Test
+    @DisplayName("AC-10: 近 24h 聚合按 (userId, since, now) 三分量调用并原样进入风控请求")
     void createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing() {
         Product product = new Product();
         product.setSku("SKU-1001");
@@ -251,7 +264,7 @@ class OrderServiceTest {
         product.setStatus("ON_SALE");
 
         when(productMapper.selectOne(any())).thenReturn(product);
-        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any())).thenReturn(400000L);
+        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(400000L);
         when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
                 RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
         when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
@@ -261,7 +274,7 @@ class OrderServiceTest {
                         .payableAmountCents(97800L)
                         .appliedCouponCode("SAVE20")
                         .build());
-        when(productMapper.deductStock("SKU-1001", 2)).thenReturn(1);
+        when(productMapper.deductStockAboveSafety("SKU-1001", 2)).thenReturn(1);
         when(orderMapper.selectOne(any())).thenAnswer(inv -> {
             Order saved = new Order();
             saved.setOrderNo("ORD-TEST-001");
@@ -284,6 +297,13 @@ class OrderServiceTest {
         assertThat(riskCaptor.getValue().getRecent24hAmountCents()).isEqualTo(400000L);
         assertThat(riskCaptor.getValue().getOriginalAmountCents()).isEqualTo(99800L);
 
+        ArgumentCaptor<LocalDateTime> sinceCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+        ArgumentCaptor<LocalDateTime> nowCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(orderMapper).sumRecentValidOrderAmountCents(eq("buyer-1"), sinceCaptor.capture(), nowCaptor.capture());
+        assertThat(sinceCaptor.getValue())
+                .isCloseTo(nowCaptor.getValue().minusHours(24), within(1, ChronoUnit.SECONDS));
+        assertThat(nowCaptor.getValue()).isCloseTo(LocalDateTime.now(), within(60, ChronoUnit.SECONDS));
+
         ArgumentCaptor<PricingCalculateRequest> pricingCaptor = ArgumentCaptor.forClass(PricingCalculateRequest.class);
         verify(pricingRiskRpcGateway).calculatePrice(pricingCaptor.capture());
         assertThat(pricingCaptor.getValue().getOrderNo()).matches("ORD-\\d{14}-[0-9A-Z]{6}");
@@ -295,6 +315,7 @@ class OrderServiceTest {
     }
 
     @Test
+    @DisplayName("AC-1: 下单走安全库存扣减且不调用普通 deductStock")
     void createOrder_happyPath_persistsAndPublishesEvent() {
         Product product = new Product();
         product.setSku("SKU-1001");
@@ -313,7 +334,7 @@ class OrderServiceTest {
                         .payableAmountCents(47900L)
                         .appliedCouponCode("SAVE20")
                         .build());
-        when(productMapper.deductStock("SKU-1001", 1)).thenReturn(1);
+        when(productMapper.deductStockAboveSafety("SKU-1001", 1)).thenReturn(1);
         when(orderMapper.selectOne(any())).thenAnswer(inv -> {
             Order saved = new Order();
             saved.setOrderNo("ORD-TEST-001");
@@ -332,6 +353,8 @@ class OrderServiceTest {
         Order created = orderService.createOrder("buyer-1", "idem-3", req);
         assertThat(created.getTotalAmountCents()).isEqualTo(47900L);
         assertThat(created.getStatus()).isEqualTo("PENDING_PAYMENT");
+        verify(productMapper).deductStockAboveSafety("SKU-1001", 1);
+        verify(productMapper, never()).deductStock(anyString(), anyInt());
         verify(orderMapper).insert(any(Order.class));
         verify(orderEventProducer).publish(any(Order.class), eq("ORDER_CREATED"));
     }
@@ -428,7 +451,7 @@ class OrderServiceTest {
         ObjectMapper brokenMapper = mock(ObjectMapper.class);
         when(brokenMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException("boom") { });
         OrderService service = new OrderService(orderMapper, productMapper, orderEventLogMapper,
-                pricingRiskRpcGateway, orderEventProducer, new OrderHubProperties(), brokenMapper);
+                pricingRiskRpcGateway, orderEventProducer, new OrderHubProperties(), brokenMapper, expiredOrderCloser);
         when(orderMapper.selectOne(any())).thenReturn(paidOrder());
         when(orderMapper.updateStatusIfMatch("ORD-PAID-001", "PAID", "REFUNDED")).thenReturn(1);
 
@@ -518,7 +541,7 @@ class OrderServiceTest {
     @Test
     void previewOrder_whenEverythingPasses_returnsAmountsAndConclusionsWithoutSideEffects() {
         when(productMapper.selectOne(any())).thenReturn(product("SKU-1001", 49900L, 50, "ON_SALE"));
-        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any())).thenReturn(0L);
+        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(0L);
         when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
                 RiskCheckResponse.builder().allowed(true).decisionCode("PASS").reason("风控校验通过").build());
         when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
@@ -548,16 +571,17 @@ class OrderServiceTest {
         assertThat(pricingCaptor.getValue().getDryRun()).isTrue();
         assertThat(pricingCaptor.getValue().getOrderNo()).isNull();
 
-        verify(productMapper, never()).deductStock(anyString(), anyInt());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
         verify(orderMapper, never()).insert(any(Order.class));
         verify(orderEventProducer, never()).publish(any(), any());
         verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());
     }
 
     @Test
+    @DisplayName("AC-10: 预览同样使用 (userId, since, now) 聚合值进入风控请求")
     void previewOrder_whenRiskRejected_returnsDecisionWithAmountsWithoutSideEffects() {
         when(productMapper.selectOne(any())).thenReturn(product("SKU-1001", 49900L, 50, "ON_SALE"));
-        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any())).thenReturn(950000L);
+        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(950000L);
         when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
                 RiskCheckResponse.builder()
                         .allowed(false)
@@ -580,7 +604,11 @@ class OrderServiceTest {
         assertThat(resp.getOriginalAmountCents()).isEqualTo(49900L);
         assertThat(resp.getPayableAmountCents()).isEqualTo(49900L);
 
-        verify(productMapper, never()).deductStock(anyString(), anyInt());
+        ArgumentCaptor<RiskCheckRequest> riskCaptor = ArgumentCaptor.forClass(RiskCheckRequest.class);
+        verify(pricingRiskRpcGateway).checkRisk(riskCaptor.capture());
+        assertThat(riskCaptor.getValue().getRecent24hAmountCents()).isEqualTo(950000L);
+
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
         verify(orderMapper, never()).insert(any(Order.class));
         verify(orderEventProducer, never()).publish(any(), any());
         verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());
@@ -589,7 +617,7 @@ class OrderServiceTest {
     @Test
     void previewOrder_whenCouponInvalid_returnsZeroDiscountConclusionWithoutSideEffects() {
         when(productMapper.selectOne(any())).thenReturn(product("SKU-1001", 49900L, 50, "ON_SALE"));
-        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any())).thenReturn(0L);
+        when(orderMapper.sumRecentValidOrderAmountCents(eq("buyer-1"), any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(0L);
         when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
                 RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
         when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
@@ -610,7 +638,7 @@ class OrderServiceTest {
         assertThat(resp.getPayableAmountCents()).isEqualTo(resp.getOriginalAmountCents());
         assertThat(resp.getAppliedCouponCode()).isNull();
 
-        verify(productMapper, never()).deductStock(anyString(), anyInt());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
         verify(orderMapper, never()).insert(any(Order.class));
         verify(orderEventProducer, never()).publish(any(), any());
         verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());
@@ -665,6 +693,277 @@ class OrderServiceTest {
 
         verify(pricingRiskRpcGateway, never()).checkRisk(any());
         verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+    }
+
+    @Test
+    @DisplayName("AC-3: 预览按 stock - safetyStock 判定可售量不足且无 RPC 与写操作")
+    void previewOrder_whenAvailableStockBelowQuantity_throwsInsufficientStockWithoutRpc() {
+        Product product = product("SKU-1001", 49900L, 5, "ON_SALE");
+        product.setSafetyStock(3);
+        when(productMapper.selectOne(any())).thenReturn(product);
+
+        assertThatThrownBy(() -> orderService.previewOrder("buyer-1", createRequest("SKU-1001", 3, null)))
+                .isInstanceOf(BizException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INSUFFICIENT_STOCK);
+
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+        verify(orderMapper, never()).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-4: 预览可售量边界放行，safetyStock 为空时按 0 计算")
+    void previewOrder_whenQuantityEqualsAvailableStock_entersRpcOrchestration() {
+        Product withSafety = product("SKU-1001", 49900L, 5, "ON_SALE");
+        withSafety.setSafetyStock(3);
+        Product withoutSafety = product("SKU-1002", 49900L, 5, "ON_SALE");
+        when(productMapper.selectOne(any())).thenReturn(withSafety, withoutSafety);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(99800L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(99800L)
+                        .build());
+
+        orderService.previewOrder("buyer-1", createRequest("SKU-1001", 2, null));
+        orderService.previewOrder("buyer-1", createRequest("SKU-1002", 5, null));
+
+        verify(pricingRiskRpcGateway, times(2)).checkRisk(any());
+        verify(pricingRiskRpcGateway, times(2)).calculatePrice(any());
+        verify(orderMapper, never()).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-5: 创建订单写入 autoCancelMinutes 之后的过期时间")
+    void createOrder_setsExpiresAtFromAutoCancelMinutesRule() {
+        when(productMapper.selectOne(any())).thenReturn(product("SKU-1001", 49900L, 50, "ON_SALE"));
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(49900L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(49900L)
+                        .build());
+        when(productMapper.deductStockAboveSafety("SKU-1001", 1)).thenReturn(1);
+        when(orderMapper.selectOne(any())).thenReturn(new Order());
+
+        LocalDateTime before = LocalDateTime.now();
+        orderService.createOrder("buyer-1", null, createRequest("SKU-1001", 1, null));
+        LocalDateTime after = LocalDateTime.now();
+
+        ArgumentCaptor<Order> captor = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(captor.capture());
+        LocalDateTime expiresAt = captor.getValue().getExpiresAt();
+        assertThat(expiresAt).isNotNull();
+        assertThat(expiresAt).isAfterOrEqualTo(before.plusMinutes(30).minusSeconds(60));
+        assertThat(expiresAt).isBeforeOrEqualTo(after.plusMinutes(30).plusSeconds(60));
+    }
+
+    @Test
+    @DisplayName("AC-6: 已超时订单支付被拒绝且不产生任何事件")
+    void payOrder_whenOrderAlreadyExpired_throwsOrderExpiredWithoutPublishing() {
+        Order expired = pendingOrder();
+        expired.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        when(orderMapper.selectOne(any())).thenReturn(expired);
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> orderService.payOrder("buyer-1", "ORD-PENDING-001"))
+                .isInstanceOf(BizException.class)
+                .hasMessage("订单已超时，无法支付: ORD-PENDING-001")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.ORDER_EXPIRED);
+
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-7: 未超时待支付订单可支付并发布 ORDER_PAID")
+    void payOrder_whenNotExpired_marksPaidAndPublishesOrderPaid() {
+        Order pending = pendingOrder();
+        pending.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        Order paidSnapshot = pendingOrder();
+        paidSnapshot.setStatus("PAID");
+        when(orderMapper.selectOne(any())).thenReturn(pending, paidSnapshot);
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class))).thenReturn(1);
+
+        Order result = orderService.payOrder("buyer-1", "ORD-PENDING-001");
+
+        assertThat(result.getStatus()).isEqualTo("PAID");
+        verify(orderEventProducer).publish(any(Order.class), eq("ORDER_PAID"));
+    }
+
+    @Test
+    @DisplayName("AC-7: expiresAt 为 NULL 的历史待支付订单仍可支付")
+    void payOrder_whenExpiresAtNull_marksPaidAndPublishesOrderPaid() {
+        Order pending = pendingOrder();
+        Order paidSnapshot = pendingOrder();
+        paidSnapshot.setStatus("PAID");
+        when(orderMapper.selectOne(any())).thenReturn(pending, paidSnapshot);
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class))).thenReturn(1);
+
+        Order result = orderService.payOrder("buyer-1", "ORD-PENDING-001");
+
+        assertThat(result.getStatus()).isEqualTo("PAID");
+        verify(orderEventProducer).publish(any(Order.class), eq("ORDER_PAID"));
+    }
+
+    @Test
+    @DisplayName("AC-8: 非待支付状态订单支付抛 INVALID_ORDER_STATUS 而非 ORDER_EXPIRED")
+    void payOrder_whenStatusNotPendingPayment_throwsInvalidOrderStatus() {
+        when(orderMapper.selectOne(any())).thenReturn(paidOrder());
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PAID-001"), any(LocalDateTime.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> orderService.payOrder("buyer-1", "ORD-PAID-001"))
+                .isInstanceOf(BizException.class)
+                .hasMessage("只有 PENDING_PAYMENT 状态的订单可以支付，当前状态: PAID")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INVALID_ORDER_STATUS);
+
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-9: 支付成功闸门唯一为 updateStatusToPaidIfNotExpired 且不再调用旧条件更新")
+    void payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate() {
+        Order pending = pendingOrder();
+        pending.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        Order paidSnapshot = pendingOrder();
+        paidSnapshot.setStatus("PAID");
+        when(orderMapper.selectOne(any())).thenReturn(pending, paidSnapshot);
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class))).thenReturn(1);
+
+        orderService.payOrder("buyer-1", "ORD-PENDING-001");
+
+        verify(orderMapper, times(1)).updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class));
+        verify(orderMapper, never()).updateStatusIfMatch(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-17: ORDER_EXPIRED 事件在时间线中展示为订单超时关闭")
+    void getOrderTimeline_whenOrderExpiredEvent_presentsChineseSummary() throws Exception {
+        when(orderMapper.selectOne(any())).thenReturn(paidOrder());
+        when(orderEventLogMapper.selectList(any())).thenReturn(List.of(
+                auditRow(1L, "ORDER_EXPIRED", objectMapper.writeValueAsString(OrderEventMessage.builder()
+                        .eventId("evt-expired")
+                        .orderNo("ORD-PAID-001")
+                        .eventType("ORDER_EXPIRED")
+                        .totalAmountCents(47900L)
+                        .occurredAt("2026-12-05T03:00:00Z")
+                        .build()))));
+
+        List<OrderTimelineItem> timeline = orderService.getOrderTimeline("buyer-1", "ORD-PAID-001");
+
+        assertThat(timeline).singleElement().satisfies(item -> {
+            assertThat(item.getEventType()).isEqualTo("ORDER_EXPIRED");
+            assertThat(item.getSummary()).isEqualTo("订单超时关闭");
+            assertThat(item.getAmountCents()).isEqualTo(47900L);
+        });
+    }
+
+    @Test
+    @DisplayName("AC-11: 批量关单按 CAS 结果逐笔计数且只为成功关闭的订单退券发事件")
+    void closeExpiredOrders_whenCloseOneReturnsTrueThenFalse_countsOnlyClosedOrders() {
+        Order first = expiredOrder("ORD-EXP-001", "SAVE20");
+        Order second = expiredOrder("ORD-EXP-002", "SAVE30");
+        when(orderMapper.selectExpiredPendingOrders(any(LocalDateTime.class), eq(50)))
+                .thenReturn(List.of(first, second));
+        when(expiredOrderCloser.closeOne(any(Order.class), any(LocalDateTime.class))).thenReturn(true, false);
+
+        int closed = orderService.closeExpiredOrders(50);
+
+        assertThat(closed).isEqualTo(1);
+        assertThat(first.getStatus()).isEqualTo("CANCELLED");
+        assertThat(second.getStatus()).isEqualTo("PENDING_PAYMENT");
+        verify(pricingRiskRpcGateway).releaseCouponSafely(eq("SAVE20"), eq("ORD-EXP-001"));
+        verify(pricingRiskRpcGateway, never()).releaseCouponSafely(eq("SAVE30"), anyString());
+        ArgumentCaptor<Order> eventCaptor = ArgumentCaptor.forClass(Order.class);
+        verify(orderEventProducer, times(1)).publish(eventCaptor.capture(), eq("ORDER_EXPIRED"));
+        assertThat(eventCaptor.getValue().getOrderNo()).isEqualTo("ORD-EXP-001");
+    }
+
+    @Test
+    @DisplayName("AC-12: 单笔关单异常被隔离，整批继续且后续订单正常退券发事件")
+    void closeExpiredOrders_whenOneCloseThrows_continuesWithNextOrder() {
+        Order broken = expiredOrder("ORD-EXP-001", "SAVE20");
+        Order healthy = expiredOrder("ORD-EXP-002", "SAVE30");
+        when(orderMapper.selectExpiredPendingOrders(any(LocalDateTime.class), eq(50)))
+                .thenReturn(List.of(broken, healthy));
+        when(expiredOrderCloser.closeOne(any(Order.class), any(LocalDateTime.class)))
+                .thenThrow(new RuntimeException("DB connection reset"))
+                .thenReturn(true);
+
+        int closed = orderService.closeExpiredOrders(50);
+
+        assertThat(closed).isEqualTo(1);
+        verify(pricingRiskRpcGateway, never()).releaseCouponSafely(eq("SAVE20"), anyString());
+        verify(pricingRiskRpcGateway).releaseCouponSafely(eq("SAVE30"), eq("ORD-EXP-002"));
+        verify(orderEventProducer).publish(healthy, "ORDER_EXPIRED");
+    }
+
+    @Test
+    @DisplayName("AC-13: 单笔关单提交后才退券并发布 ORDER_EXPIRED")
+    void closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne() {
+        Order order = expiredOrder("ORD-EXP-001", "SAVE20");
+        when(orderMapper.selectExpiredPendingOrders(any(LocalDateTime.class), eq(50))).thenReturn(List.of(order));
+        when(expiredOrderCloser.closeOne(any(Order.class), any(LocalDateTime.class))).thenReturn(true);
+
+        orderService.closeExpiredOrders(50);
+
+        InOrder inOrder = inOrder(expiredOrderCloser, pricingRiskRpcGateway, orderEventProducer);
+        inOrder.verify(expiredOrderCloser).closeOne(any(Order.class), any(LocalDateTime.class));
+        inOrder.verify(pricingRiskRpcGateway).releaseCouponSafely(eq("SAVE20"), eq("ORD-EXP-001"));
+        inOrder.verify(orderEventProducer).publish(any(Order.class), eq("ORDER_EXPIRED"));
+    }
+
+    @Test
+    @DisplayName("AC-13: closeExpiredOrders 不得标注 @Transactional")
+    void closeExpiredOrders_hasNoTransactionalAnnotation() throws Exception {
+        assertThat(OrderService.class.getMethod("closeExpiredOrders", int.class)
+                .isAnnotationPresent(Transactional.class)).isFalse();
+    }
+
+    @Test
+    @DisplayName("AC-14: limit 越界抛 PARAM_INVALID 且不执行扫描")
+    void closeExpiredOrders_whenLimitOutOfRange_throwsParamInvalidWithoutScanning() {
+        assertThatThrownBy(() -> orderService.closeExpiredOrders(0))
+                .isInstanceOf(BizException.class)
+                .hasMessage("limit 必须在 1..200 之间")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PARAM_INVALID);
+        assertThatThrownBy(() -> orderService.closeExpiredOrders(201))
+                .isInstanceOf(BizException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PARAM_INVALID);
+
+        verify(orderMapper, never()).selectExpiredPendingOrders(any(), anyInt());
+    }
+
+    private static Order expiredOrder(String orderNo, String couponCode) {
+        Order order = new Order();
+        order.setOrderNo(orderNo);
+        order.setUserId("buyer-1");
+        order.setSku("SKU-1001");
+        order.setQuantity(1);
+        order.setTotalAmountCents(47900L);
+        order.setCouponCode(couponCode);
+        order.setStatus("PENDING_PAYMENT");
+        order.setExpiresAt(LocalDateTime.now().minusMinutes(5));
+        return order;
+    }
+
+    private static Order pendingOrder() {
+        Order order = new Order();
+        order.setOrderNo("ORD-PENDING-001");
+        order.setUserId("buyer-1");
+        order.setSku("SKU-1001");
+        order.setQuantity(1);
+        order.setTotalAmountCents(47900L);
+        order.setStatus("PENDING_PAYMENT");
+        return order;
     }
 
     private static Order paidOrder() {

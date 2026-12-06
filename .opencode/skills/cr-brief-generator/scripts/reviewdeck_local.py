@@ -1965,13 +1965,13 @@ def classify_evidence_level(
 
     if test_match["passedCount"] > 0:
         if needs_e2e:
-            return "partial", f"🔒 单测实跑 {test_match['passedCount']} 例通过 · 真实环境待 /verify"
-        return "verified", f"🔒 Surefire 实测通过 ({test_match['passedCount']} 例)"
+            return "partial", f"🔒 单测已过 ({test_match['passedCount']} 例) · 真实环境待 /verify"
+        return "verified", f"🔒 单测实证 ({test_match['passedCount']} 例通过)"
     if needs_e2e:
-        return "claimed", "🤖 AI 静态声明 · 待 /verify 实测"
+        return "claimed", "⚠️ 代码已实现 · 待 /verify 实测"
     if loc_status == "ok":
-        return "static", "🔒 源码锚点已核验 · 无单测绑定"
-    return "claimed", "🤖 AI 声明，未核验"
+        return "static", "🔒 代码锚点已核验 · 暂无单测绑定"
+    return "claimed", "⚠️ 仅 AI 说明 · 未核验"
 
 
 def infer_impact_symbol(item: Dict[str, Any]) -> str:
@@ -2209,6 +2209,7 @@ def normalize_groups_and_verify_coverage(
                         "label": lbl,
                         "step": int(item.get("step") or 0) or None,
                         "status": str(item.get("status") or "modified").lower(),
+                        "relation": str(item.get("relation") or "").strip().lower(),
                         "file": normalize_rel_path(str(item.get("file") or "")),
                         "line": int(item.get("line") or 0),
                     })
@@ -2217,6 +2218,7 @@ def normalize_groups_and_verify_coverage(
                         "label": str(item).strip(),
                         "step": None,
                         "status": "modified",
+                        "relation": "",
                         "file": "",
                         "line": 0,
                     })
@@ -2251,25 +2253,178 @@ def normalize_groups_and_verify_coverage(
                 for c in (st.get("context") or [])
                 if isinstance(c, dict)
             ]
+            raw_rel = str(st.get("relation") or "call").strip().lower()
+            if raw_rel not in ("call", "lifecycle", "sibling", "model"):
+                raw_rel = "call"
+            raw_call_links: List[Dict[str, Any]] = []
+            for cl in (st.get("callLinks") or []):
+                if not isinstance(cl, dict):
+                    continue
+                try:
+                    cl_line = int(cl.get("line") or 0)
+                    cl_target = int(cl.get("targetStep") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if cl_line > 0 and cl_target > 0:
+                    raw_call_links.append({
+                        "file": normalize_rel_path(str(cl.get("file") or st_file)),
+                        "line": cl_line,
+                        "match": str(cl.get("match") or "").strip(),
+                        "targetStep": cl_target,
+                        "label": str(cl.get("label") or "").strip(),
+                    })
             norm_steps.append({
                 "index": prod_step_seq,
                 "title": str(st.get("title") or f"步骤 {prod_step_seq}").strip(),
                 "narrative": str(st.get("narrative") or "").strip(),
+                "relation": raw_rel,
+                "entryTag": str(st.get("entryTag") or "").strip(),
                 "refs": [str(r).strip() for r in (st.get("refs") or []) if str(r).strip()],
                 "file": st_file,
                 "line": int(st.get("line") or 0),
                 "hunkIds": prod_hunks_in_step,
                 "context": ctx_list,
+                "callLinks": raw_call_links,
+                "calledFrom": [],
             })
 
-        # 同步过滤掉指向被剥离纯单测步骤的 flow 节点，并重映射 step 编号
+        # 重映射显式 callLinks 中的 targetStep，并自动探测相邻/跨步调用高亮（方法调用 & 事件常量）
+        GENERIC_SKIP_METHODS = {
+            "get", "set", "is", "has", "of", "from", "to", "build", "builder",
+            "toString", "equals", "hashCode", "valueOf", "values", "name",
+            "run", "call", "apply", "accept", "main", "now", "trim", "size",
+            "add", "put", "remove", "clear", "contains", "isEmpty", "stream",
+        }
+        XML_SQL_ID_RE = re.compile(r"<(?:select|update|insert|delete)\b[^>]*\bid\s*=\s*\"([A-Za-z_][A-Za-z0-9_]*)\"")
+        CASE_EVENT_RE = re.compile(r'case\s+"([A-Z][A-Z0-9_]{3,})"')
+
+        step_targets_map: Dict[int, List[Tuple[str, str]]] = {}
+        for st_obj in norm_steps:
+            targets: List[Tuple[str, str]] = []
+            seen_tok: Set[str] = set()
+            for hid in st_obj["hunkIds"]:
+                h_obj = hunk_map.get(hid) or {}
+                sym = str(h_obj.get("symbol") or "")
+                if "#" in sym:
+                    m_name = sym.split("#", 1)[1].strip()
+                    if len(m_name) >= 4 and m_name not in GENERIC_SKIP_METHODS and m_name not in seen_tok:
+                        seen_tok.add(m_name)
+                        targets.append(("method", m_name))
+                for ln in (h_obj.get("lines") or []):
+                    if ln.get("type") == "del":
+                        continue
+                    txt = str(ln.get("text") or "")
+                    for xm in XML_SQL_ID_RE.findall(txt):
+                        if len(xm) >= 4 and xm not in GENERIC_SKIP_METHODS and xm not in seen_tok:
+                            seen_tok.add(xm)
+                            targets.append(("method", xm))
+                    if ln.get("type") == "add":
+                        for em in CASE_EVENT_RE.findall(txt):
+                            if em not in seen_tok:
+                                seen_tok.add(em)
+                                targets.append(("event", em))
+            step_targets_map[st_obj["index"]] = targets
+
+        step_by_idx = {s["index"]: s for s in norm_steps}
+        for st_obj in norm_steps:
+            remapped_links: List[Dict[str, Any]] = []
+            seen_link_keys: Set[Tuple[str, int, int]] = set()
+            for cl in st_obj["callLinks"]:
+                t_mapped = step_remap.get(cl["targetStep"], cl["targetStep"])
+                if t_mapped in step_by_idx and t_mapped != st_obj["index"]:
+                    key = (cl["file"], cl["line"], t_mapped)
+                    if key not in seen_link_keys:
+                        seen_link_keys.add(key)
+                        lbl = cl["label"] or f"进入步骤 {t_mapped}：{step_by_idx[t_mapped]['title']}"
+                        remapped_links.append({**cl, "targetStep": t_mapped, "label": lbl})
+            st_obj["callLinks"] = remapped_links
+
+            if st_obj["relation"] == "model":
+                continue
+
+            # 收集本步已显式指向哪些目标步，避免重复自动添加
+            explicit_targets = {cl["targetStep"] for cl in st_obj["callLinks"]}
+            for cand in norm_steps:
+                if cand["index"] <= st_obj["index"]:
+                    continue
+                if cand["relation"] in ("sibling", "model"):
+                    continue
+                if cand["index"] in explicit_targets:
+                    continue
+                cand_targets = step_targets_map.get(cand["index"]) or []
+                if not cand_targets:
+                    continue
+                found_for_cand = False
+                for hid in st_obj["hunkIds"]:
+                    h_obj = hunk_map.get(hid) or {}
+                    h_file = h_obj.get("file", "")
+                    if h_file.endswith((".xml", ".sql")):
+                        continue
+                    for ln in (h_obj.get("lines") or []):
+                        if ln.get("type") == "del" or ln.get("newLine") is None:
+                            continue
+                        txt = str(ln.get("text") or "")
+                        stripped = txt.strip()
+                        if stripped.startswith(("//", "/*", "*", "import ", "package ")):
+                            continue
+                        for kind, tok in cand_targets:
+                            if kind == "method":
+                                pat = re.compile(r"\b" + re.escape(tok) + r"\s*\(")
+                                # 排除方法自身签名声明行
+                                if pat.search(txt) and not re.search(r"\b(?:public|private|protected)\b.*\b" + re.escape(tok) + r"\s*\(", txt):
+                                    key = (h_file, int(ln["newLine"]), cand["index"])
+                                    if key not in seen_link_keys:
+                                        seen_link_keys.add(key)
+                                        st_obj["callLinks"].append({
+                                            "file": h_file,
+                                            "line": int(ln["newLine"]),
+                                            "match": tok,
+                                            "targetStep": cand["index"],
+                                            "label": f"调用步骤 {cand['index']}：{cand['title']}",
+                                        })
+                                        found_for_cand = True
+                                        break
+                            elif kind == "event":
+                                if f'"{tok}"' in txt:
+                                    key = (h_file, int(ln["newLine"]), cand["index"])
+                                    if key not in seen_link_keys:
+                                        seen_link_keys.add(key)
+                                        st_obj["callLinks"].append({
+                                            "file": h_file,
+                                            "line": int(ln["newLine"]),
+                                            "match": f'"{tok}"',
+                                            "targetStep": cand["index"],
+                                            "label": f"触发步骤 {cand['index']}：{cand['title']}",
+                                        })
+                                        found_for_cand = True
+                                        break
+                        if found_for_cand:
+                            break
+                    if found_for_cand:
+                        break
+
+        for st_obj in norm_steps:
+            for cl in st_obj["callLinks"]:
+                t_step = step_by_idx.get(cl["targetStep"])
+                if t_step is not None:
+                    t_step["calledFrom"].append({
+                        "fromStep": st_obj["index"],
+                        "file": cl["file"],
+                        "line": cl["line"],
+                        "match": cl["match"],
+                    })
+
+        # 同步过滤掉指向被剥离纯单测步骤的 flow 节点，并重映射 step 编号与 relation
         filtered_flow: List[Dict[str, Any]] = []
         for fl in norm_flow:
             orig_st = fl.get("step")
             if orig_st is not None and (g.get("steps") or []):
                 if orig_st not in step_remap:
                     continue
-                fl = {**fl, "step": step_remap[orig_st]}
+                mapped_idx = step_remap[orig_st]
+                mapped_step = step_by_idx.get(mapped_idx)
+                fl_rel = fl.get("relation") or (mapped_step["relation"] if mapped_step else "call")
+                fl = {**fl, "step": mapped_idx, "relation": fl_rel}
             elif any(tok in fl["label"] for tok in ("单测", "单元测试", "回归单测")) and orig_st is None:
                 continue
             filtered_flow.append(fl)
@@ -2507,6 +2662,11 @@ def render_cr_brief_md(payload: Dict[str, Any]) -> str:
     lines.append("## 1. 改动全景与设计取舍")
     lines.append("")
     lines.append(m.get("summary") or "—")
+    highlights = m.get("summaryHighlights") or []
+    if highlights:
+        lines.append("")
+        for h_idx, h_item in enumerate(highlights, 1):
+            lines.append(f"{h_idx}. {h_item}")
     lines.append("")
     mermaid_lines = _render_mermaid_architecture(payload.get("architectureGraph") or {})
     if mermaid_lines:
@@ -2522,30 +2682,34 @@ def render_cr_brief_md(payload: Dict[str, Any]) -> str:
     lines.append("---")
     lines.append("")
 
-    # 2. 需要你拍板的事（严格去重，无冗余 Focus Points）
+    # 2. 需要你拍板的事（严格去重，只放真正需要人决定的事项）
+    actionable_f = [c for c in active_f if c.get("needsDecision", True)]
+    minor_f = [c for c in active_f if not c.get("needsDecision", True)]
+    actionable_imp = [d for d in imp_dec if d.get("needsDecision", True)]
+    minor_imp = [d for d in imp_dec if not d.get("needsDecision", True)]
     ack_bcs = [b for b in bcs if b.get("needsAck")]
     silent_bcs = [b for b in bcs if not b.get("needsAck")]
 
     lines.append("## 2. 需要你拍板的事（Action Required）")
     lines.append("")
-    if not active_f and not imp_dec and not ack_bcs:
-        lines.append("✅ 无未决审查建议、无编码期隐式拍板、无高风险存量行为变化，可直接放行。")
+    if not actionable_f and not actionable_imp and not ack_bcs:
+        lines.append("✅ 无需要人工拍板的审查建议、隐式决策或存量行为变化，可直接放行。")
         lines.append("")
     else:
-        if active_f:
-            lines.append(f"### 2.1 未决 AI 建议（{len(active_f)}）")
-            for c in active_f:
+        if actionable_f:
+            lines.append(f"### 2.1 待确认 AI 建议（{len(actionable_f)} 项 · 仅列影响安全/事务/容错/口径的建议）")
+            for c in actionable_f:
                 short_f = Path(c["file"]).name if c.get("file") else ""
                 loc = f"`{short_f}:L{c['line']}`" if short_f and c.get("line") else (f"`{short_f}`" if short_f else "")
                 sug = f" → **建议**：{c['suggestion']}" if c.get("suggestion") else ""
                 lines.append(f"- **[{c['severity']}] `{c['id']}`** {loc} **{c['title']}**：{c['reason']}{sug}")
             lines.append("")
 
-        if imp_dec:
-            lines.append(f"### 2.2 Coder 实现期隐式决策（{len(imp_dec)} 项 — Spec 未写死、AI 自行拍板）")
+        if actionable_imp:
+            lines.append(f"### 2.2 Coder 实现期高影响隐式决策（{len(actionable_imp)} 项 · Spec 未写死、影响运行行为/容错）")
             lines.append("| 编号与位置 | AI 决定与理由 | 备选方案 |")
             lines.append("| :--- | :--- | :--- |")
-            for d in imp_dec:
+            for d in actionable_imp:
                 loc = f"`{Path(d['file']).name}:L{d['line']}`" if d.get("file") else ""
                 id_loc = f"**`{d['id']}`** {loc}".strip()
                 dec_why = f"{_md_cell(d['decision'])}（{_md_cell(d['why'])}）"
@@ -2576,24 +2740,38 @@ def render_cr_brief_md(payload: Dict[str, Any]) -> str:
         lines.append("")
     else:
         lines.append("**💥 存量中高风险组件（`git grep` 实查调用点）：**")
-        lines.append("| 存量组件 | 真实调用点 | 兼容性与上线要求 |")
-        lines.append("| :--- | :--- | :--- |")
+        lines.append("| 存量组件 | 真实调用点 | 调用方受到的影响 | 需要你后续做什么 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
         for im in high_med_impacts:
             cs = im.get("callSites") or {}
             grep_str = f"🔒 生产 `{cs.get('prodCount', 0)}` / 测试 `{cs.get('testCount', 0)}`" if cs.get("symbol") else _md_cell(im.get("affectedCallers"))
             r_tag = "🔴" if str(im.get("risk", "")).lower() == "high" else "🟡"
-            lines.append(f"| {r_tag} **{_md_cell(im['component'])}** | {grep_str} | {_md_cell(im['compatibility'])} |")
+            c_imp = im.get("callerImpact") or im.get("compatibility") or "—"
+            act = im.get("actionRequired") or "—"
+            lines.append(f"| {r_tag} **{_md_cell(im['component'])}** | {grep_str} | {_md_cell(c_imp)} | {_md_cell(act)} |")
         if low_impacts:
             lines.append(f"\n> 另有 {len(low_impacts)} 处低风险向后兼容扩展已收至文末折叠底账。")
         lines.append("")
 
-    lines.append("**🗺️ 建议阅读顺序（端到端业务链路自顶向下，底座置后，单测已分离）：**")
+    lines.append("**🗺️ 建议阅读顺序（端到端业务链路自顶向下，单测已分离）：**")
     for idx, g in enumerate(payload["groups"], 1):
         r_dot = "🔴" if g["risk"] == "high" else ("🟡" if g["risk"] == "medium" else "🟢")
         is_parallel = g.get("flowType") == "parallel" or g.get("kind") in ("foundation", "shared", "impact")
-        sep = " · " if is_parallel else " → "
-        flow_txt = sep.join(f"`{f['label']}`" for f in (g.get("flow") or []))
-        kind_tag = "`[底座/按需]` " if is_parallel else ""
+        flow_parts: List[str] = []
+        for f_i, fl in enumerate(g.get("flow") or []):
+            if f_i > 0:
+                rel = fl.get("relation") or ("parallel" if is_parallel else "call")
+                if is_parallel:
+                    flow_parts.append(" · ")
+                elif rel in ("sibling", "model"):
+                    flow_parts.append(" ｜ ")
+                elif rel == "lifecycle":
+                    flow_parts.append(" ⋯> ")
+                else:
+                    flow_parts.append(" → ")
+            flow_parts.append(f"`{fl['label']}`")
+        flow_txt = "".join(flow_parts)
+        kind_tag = "`[DDL/底座]` " if is_parallel else ""
         test_cnt = len(g.get("testHunkIds") or [])
         test_note = f"（附 {test_cnt} 块单测）" if test_cnt else ""
         entry_lbl = "说明" if is_parallel else "入口"
@@ -2634,6 +2812,18 @@ def render_cr_brief_md(payload: Dict[str, Any]) -> str:
     )
     lines.append("")
 
+    if minor_f:
+        lines.append("### 其余次要代码优化建议（注释/单测细节，不影响合并）")
+        for c in minor_f:
+            lines.append(f"- **[{c['severity']}] `{c['id']}` {c['title']}**：{c.get('suggestion') or c.get('reason')}")
+        lines.append("")
+
+    if minor_imp:
+        lines.append("### 其余常规工程实现细节（无需拍板，仅备案）")
+        for d in minor_imp:
+            lines.append(f"- **`{d['id']}`**：{d['decision']}（{d['why']}）")
+        lines.append("")
+
     if silent_bcs:
         lines.append("### 其余行为变化（无需额外确认）")
         for b in silent_bcs:
@@ -2649,11 +2839,12 @@ def render_cr_brief_md(payload: Dict[str, Any]) -> str:
         lines.append("")
 
     if fms:
-        lines.append("### 失败模式防御表")
-        lines.append("| 故障场景 | 预期行为 | 实证级别 |")
+        lines.append("### 失败模式防御表（均指代码中已实现的防护逻辑）")
+        lines.append("| 故障场景 | 已实现防御（及尚未覆盖缺口） | 验证程度 |")
         lines.append("| :--- | :--- | :--- |")
         for fm in fms:
-            lines.append(f"| {_md_cell(fm['scenario'])} | {_md_cell(fm['expected'])} | {_md_cell(fm.get('evidenceLabel', fm['status']))} |")
+            gap_str = f"；⚠️ 尚未覆盖：{fm['gap']}" if fm.get("gap") else ""
+            lines.append(f"| {_md_cell(fm['scenario'])} | {_md_cell(fm['expected'] + gap_str)} | {_md_cell(fm.get('evidenceLabel', fm['status']))} |")
         lines.append("")
 
     if ac_list:
@@ -2783,6 +2974,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             "title": c.get("title") or "AI 审查建议",
             "reason": c.get("reason") or c.get("body") or "",
             "suggestion": c.get("suggestion") or "",
+            "needsDecision": True if sev in ("P0", "P1") else bool(c.get("needsDecision", True)),
             "fixedInLoop": bool(c.get("fixedInLoop", False)),
             "fixedInRound": int(c.get("fixedInRound") or 1),
             "fixNote": c.get("fixNote") or "",
@@ -2802,11 +2994,14 @@ def cmd_render(args: argparse.Namespace) -> int:
         call_sites = grep_impact_callsites(repo, sym, fp, ln, diff_files_set)
         impact_items.append({
             "component": it.get("component") or "",
+            "changeType": it.get("changeType") or "",
             "symbol": sym,
             "file": fp,
             "line": ln,
             "locStatus": check_loc(fp, ln),
             "affectedCallers": it.get("affectedCallers") or "",
+            "callerImpact": it.get("callerImpact") or it.get("compatibility") or "",
+            "actionRequired": it.get("actionRequired") or "",
             "callSites": call_sites,
             "compatibility": it.get("compatibility") or "✅ 向后兼容",
             "regressionCheck": it.get("regressionCheck") or "",
@@ -2829,7 +3024,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         ev_level, ev_label = classify_evidence_level(loc_st, t_match, str(fm.get("status") or ""), str(fm.get("evidence") or ""))
         failure_modes.append({
             "scenario": fm.get("scenario") or "",
-            "expected": fm.get("expected") or "",
+            "expected": fm.get("implementedDefense") or fm.get("expected") or "",
+            "gap": fm.get("gap") or "",
             "evidence": fm.get("evidence") or "",
             "file": fp,
             "line": ln,
@@ -2949,6 +3145,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             "decision": imd.get("decision") or "",
             "why": imd.get("why") or "",
             "alternatives": imd.get("alternatives") or "",
+            "needsDecision": bool(imd.get("needsDecision", True)),
             "source": imd.get("source") or "ai/impl-summary.md",
         })
 
@@ -3004,6 +3201,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             "round": review_data.get("round", 1),
             "verdict": str(review_data.get("verdict", "PASS")).upper(),
             "summary": review_data.get("summary") or "",
+            "summaryHighlights": [str(x).strip() for x in (review_data.get("summaryHighlights") or []) if str(x).strip()],
             "slopAudit": review_data.get("slopAudit") or "通过",
             "gates": review_data.get("gates") or {},
             "surefire": surefire_summary,
@@ -3311,7 +3509,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
     padding: 22px 26px; box-shadow: var(--shadow); display: flex; flex-direction: column; justify-content: space-between;
   }
-  .hero-lead { margin: 6px 0 0; font-size: 14.5px; line-height: 1.78; color: var(--text); }
+  .hero-lead { margin: 6px 0 0; font-size: 14.5px; line-height: 1.72; color: var(--text); font-weight: 600; white-space: pre-line; }
+  .hero-highlights {
+    margin: 10px 0 0; padding-left: 20px; color: var(--text); font-size: 13.5px; line-height: 1.72;
+  }
+  .hero-highlights li { margin-bottom: 4px; }
+  .hero-highlights li:last-child { margin-bottom: 0; }
   .hero-loop {
     margin-top: 10px; padding: 8px 12px; border-radius: 8px;
     background: var(--surface-2); border: 1px solid var(--border);
@@ -3393,7 +3596,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .impact-card.risk-high .impact-compat, .impact-card.risk-medium .impact-compat {
     background: var(--amber-bg); border-color: var(--amber-border);
   }
-  .impact-callers { margin-top: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+  .impact-callers { margin-top: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.62; }
+  .impact-detail-row { margin-top: 7px; font-size: 12.5px; line-height: 1.62; color: var(--text); }
+  .impact-detail-row strong { color: var(--muted); font-weight: 700; }
+  .impact-action {
+    margin-top: 9px; padding: 8px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.6;
+    border: 1px solid var(--amber-border); background: var(--amber-bg); color: var(--text);
+  }
+  .impact-action.is-none {
+    border-color: var(--green-border); background: var(--green-bg); color: var(--green);
+  }
+  .impact-action.is-urgent {
+    border-color: var(--red-border); background: var(--red-bg); color: var(--red);
+  }
 
   /* 非表格：底账页顶部 + 失败模式 / 决策追踪 / AC 清单 / 规范网格 */
   .audit-hero {
@@ -3420,6 +3635,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     padding-top: 8px; border-top: 1px dashed var(--border);
     font-size: 11.5px; color: var(--subtle); font-family: var(--font-mono);
     line-height: 1.55; word-break: break-word;
+  }
+  .defense-gap {
+    padding: 7px 10px; border-radius: 7px; font-size: 12.5px; line-height: 1.58;
+    background: var(--red-bg); border: 1px solid var(--red-border); color: var(--red);
+  }
+  .section-intro {
+    margin: -4px 0 14px; font-size: 12.5px; color: var(--muted); line-height: 1.65;
   }
 
   .trace-list { display: flex; flex-direction: column; gap: 10px; }
@@ -3628,6 +3850,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .flow-node:hover { border-color: var(--accent); color: var(--accent); }
   .flow-node.active-step { background: var(--accent); color: #fff; border-color: var(--accent); }
   .flow-arrow { color: var(--subtle); font-weight: 700; font-size: 11px; }
+  .flow-sep-sibling { color: var(--purple); font-weight: 800; font-size: 13px; padding: 0 4px; opacity: 0.8; }
+  .flow-sep-lifecycle { color: var(--muted); font-weight: 700; font-size: 11px; padding: 0 3px; }
 
   /* Walkthrough 步骤卡片 */
   .step-card {
@@ -3636,6 +3860,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     scroll-margin-top: 165px;
   }
   .step-card.step-focused { outline: 2px solid var(--accent); }
+  .step-card.is-model-step { border-left: 3px solid var(--purple); }
   .step-head {
     background: var(--surface); padding: 14px 20px; border-bottom: 1px solid var(--border);
     display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -3646,10 +3871,23 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     border: 1px solid var(--accent-border);
     font-size: 11.5px; font-weight: 800; font-family: var(--font-mono);
   }
+  .step-entry-tag {
+    padding: 8px 20px; background: var(--purple-bg); border-bottom: 1px solid var(--purple-border);
+    color: var(--purple); font-size: 12px; font-weight: 700;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .step-caller-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
+    border-radius: 999px; background: var(--purple-bg); border: 1px solid var(--purple-border);
+    color: var(--purple); font-size: 11px; font-weight: 700; font-family: var(--font-mono);
+    cursor: pointer; transition: all 0.14s;
+  }
+  .step-caller-chip:hover { background: var(--purple); color: #fff; border-color: var(--purple); }
   .step-narrative {
     margin: 0; padding: 14px 20px;
     background: var(--accent-soft);
-    font-size: 13.5px; line-height: 1.72; color: var(--text);
+    font-size: 13.5px; line-height: 1.76; color: var(--text);
+    white-space: pre-line;
   }
   .ctx-box {
     margin: 12px 20px; border: 1px dashed var(--border); border-radius: 9px; background: var(--ctx-bg);
@@ -3737,7 +3975,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .expand-row td:hover { background: var(--accent-soft); }
   .ln-col {
-    width: 48px; min-width: 48px; text-align: right; padding: 0 8px !important;
+    width: 56px; min-width: 56px; text-align: right; padding: 0 8px !important;
     color: var(--muted); user-select: none; border-right: 1px solid var(--border) !important;
     position: relative;
   }
@@ -3748,7 +3986,62 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .diff-row.del .code-col, .diff-row.del .sign-col { background: var(--red-line); }
   .diff-row.del .ln-col { background: var(--red-num); }
   .diff-row.ext-ctx .code-col, .diff-row.ext-ctx .ln-col { background: var(--ctx-bg); opacity: 0.88; }
+  .diff-row.call-link-row .code-col, .diff-row.call-link-row .sign-col { background: rgba(106, 70, 193, 0.11) !important; }
+  [data-theme="dark"] .diff-row.call-link-row .code-col, [data-theme="dark"] .diff-row.call-link-row .sign-col { background: rgba(196, 181, 253, 0.15) !important; }
+  .diff-row.call-link-row td:first-child { box-shadow: inset 3px 0 0 var(--purple); }
+  .call-tok {
+    background: rgba(106, 70, 193, 0.2); color: inherit; border-radius: 4px;
+    padding: 0 3px; font-weight: 700; box-shadow: 0 0 0 1px var(--purple-border);
+  }
+  .call-jump-pill {
+    display: inline-flex; align-items: center; gap: 4px; margin-left: 10px;
+    padding: 1px 8px; border-radius: 999px; border: 1px solid var(--purple-border);
+    background: var(--purple-bg); color: var(--purple);
+    font-family: var(--font-sans); font-size: 11px; font-weight: 700;
+    cursor: pointer; vertical-align: middle; transition: all 0.14s;
+  }
+  .call-jump-pill:hover { background: var(--purple); color: #fff; border-color: var(--purple); }
   .diff-row.flash td { background: var(--highlight) !important; transition: background 0.8s; }
+
+  .gutter-ai-pill {
+    position: absolute; left: 3px; top: 2px; height: 17px; min-width: 17px; padding: 0 4px;
+    border-radius: 999px; border: 1px solid transparent;
+    font-family: var(--font-sans); font-size: 10px; font-weight: 800; line-height: 15px;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; z-index: 2; transition: transform 0.12s;
+  }
+  .gutter-ai-pill:hover { transform: scale(1.12); }
+  .gutter-ai-pill.st-accepted { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
+  .gutter-ai-pill.st-rejected { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+  .gutter-ai-pill.st-pending { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+  .gutter-ai-pill.st-fixed { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
+
+  .sidebar-tucked-box {
+    margin-top: 14px; padding: 10px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface-2);
+  }
+  .sidebar-tucked-title {
+    font-size: 11px; font-weight: 800; color: var(--muted); margin-bottom: 7px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .sidebar-tucked-item {
+    width: 100%; text-align: left; display: flex; align-items: flex-start; gap: 6px;
+    padding: 6px 8px; margin-bottom: 5px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--surface);
+    cursor: pointer; font-family: var(--font-sans); font-size: 11.5px; line-height: 1.45;
+    color: var(--text); transition: border-color 0.12s, background 0.12s;
+  }
+  .sidebar-tucked-item:last-child { margin-bottom: 0; }
+  .sidebar-tucked-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .sidebar-tucked-dot {
+    flex-shrink: 0; width: 16px; height: 16px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; font-weight: 800; margin-top: 1px;
+  }
+  .sidebar-tucked-dot.st-accepted { background: var(--green-bg); color: var(--green); }
+  .sidebar-tucked-dot.st-rejected { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+  .sidebar-tucked-dot.st-pending { background: var(--amber-bg); color: var(--amber); }
+  .sidebar-tucked-dot.st-fixed { background: var(--green-bg); color: var(--green); }
 
   .add-cmt-btn {
     position: absolute; left: 2px; top: 1px; width: 17px; height: 17px; line-height: 15px;
@@ -3756,6 +4049,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     color: #fff; font-weight: 700; font-size: 13px; cursor: pointer;
     opacity: 0; transition: opacity 0.1s; padding: 0;
   }
+  .ln-col.has-gutter-ai .add-cmt-btn { left: 22px; }
   .diff-row:hover .add-cmt-btn, .add-cmt-btn:focus { opacity: 1; }
 
   .inline-thread-cell {
@@ -3910,6 +4204,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     ackBehaviors: {},       // B-1 -> true
     ackImplicit: {},        // ID-1 -> true
     aiDecisions: {},        // fid -> { status, note }
+    aiCardExpanded: {},     // fid -> true | false（行内展开/收起到左侧）
     humanComments: [],
     globalNote: ""
   };
@@ -4159,10 +4454,34 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     return n;
   }
 
+  function isAiCardExpanded(c) {
+    if (!c) return false;
+    if (STATE.aiCardExpanded && typeof STATE.aiCardExpanded[c.id] === "boolean") {
+      return STATE.aiCardExpanded[c.id];
+    }
+    if (c.fixedInLoop) return false;
+    if (c.needsDecision === false) return false;
+    const st = (STATE.aiDecisions[c.id] || {}).status || "pending";
+    return st === "pending";
+  }
+
+  function highlightCallTokenInHtml(htmlStr, matchText) {
+    if (!matchText) return htmlStr;
+    const safeMatch = esc(matchText);
+    const idx = htmlStr.indexOf(safeMatch);
+    if (idx < 0) return htmlStr;
+    // 确保不破坏 HTML 标签属性：检查 idx 之前未闭合的 <
+    const before = htmlStr.slice(0, idx);
+    const lastLt = before.lastIndexOf("<");
+    const lastGt = before.lastIndexOf(">");
+    if (lastLt > lastGt) return htmlStr;
+    return before + '<mark class="call-tok">' + safeMatch + '</mark>' + htmlStr.slice(idx + safeMatch.length);
+  }
+
   function countHumanDecisionsPending() {
-    const pendingAi = DATA.aiComments.filter(c => !c.fixedInLoop && ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
+    const pendingAi = DATA.aiComments.filter(c => !c.fixedInLoop && c.needsDecision !== false && ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
     const unackedB = (DATA.behaviorChanges || []).filter(b => b.needsAck && !STATE.ackBehaviors[b.id]).length;
-    const unackedImp = (DATA.implicitDecisions || []).filter(d => !STATE.ackImplicit[d.id]).length;
+    const unackedImp = (DATA.implicitDecisions || []).filter(d => d.needsDecision !== false && !STATE.ackImplicit[d.id]).length;
     return pendingAi + unackedB + unackedImp;
   }
 
@@ -4234,7 +4553,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const renderGroupNavItem = (g, seqNum) => {
       const prodIds = g.prodHunkIds || g.hunkIds.filter(id => !isTestFilePath((hunkById[id] || {}).file));
       const prodFilesSet = new Set(prodIds.map(id => hunkById[id] && hunkById[id].file).filter(Boolean));
-      const gAis = activeAis.filter(c => resolveCommentGroupId(c.file, c.line) === g.id);
+      const gAis = activeAis.filter(c => c.needsDecision !== false && resolveCommentGroupId(c.file, c.line) === g.id);
       const gp01 = gAis.filter(c => c.severity === "P0" || c.severity === "P1").length;
       const gp2 = gAis.filter(c => c.severity === "P2").length;
       const gHuman = STATE.humanComments.filter(h => resolveCommentGroupId(h.file, h.line) === g.id).length;
@@ -4276,8 +4595,34 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         featureGroups.forEach(g => { html += renderGroupNavItem(g, seq++); });
       }
       if (foundationGroups.length) {
-        html += '<div class="nav-section-title">底座与契约（按需查阅）</div>';
+        html += '<div class="nav-section-title">数据库脚本与公共底座</div>';
         foundationGroups.forEach(g => { html += renderGroupNavItem(g, seq++); });
+      }
+    }
+
+    // 左侧“已收起建议”托盘：点击按钮收起至左侧的 AI 建议全部汇总在此，点击可随时展开或复查
+    if (STATE.activeTab.startsWith("group:")) {
+      const activeGid = STATE.activeTab.slice(6);
+      const tucked = DATA.aiComments.filter(c => resolveCommentGroupId(c.file, c.line) === activeGid && !isAiCardExpanded(c));
+      if (tucked.length) {
+        html += `<div class="sidebar-tucked-box"><div class="sidebar-tucked-title"><span>本页已收起建议</span><span class="pill-count">${tucked.length}</span></div>`;
+        for (const tc of tucked) {
+          const tDec = STATE.aiDecisions[tc.id] || { status: "pending", note: "" };
+          const stKey = tc.fixedInLoop ? "fixed" : tDec.status;
+          const icon = stKey === "accepted" || stKey === "fixed" ? "✓" : stKey === "rejected" ? "⊘" : "💬";
+          const stTxt = stKey === "accepted" ? "已采纳" : stKey === "rejected" ? "已忽略" : stKey === "fixed" ? "已修" : "已收起";
+          const shortF = (tc.file || "").split("/").slice(-1)[0] || "";
+          html += `
+            <button class="sidebar-tucked-item" data-expand-tucked="${esc(tc.id)}" title="点击定位并重新展开该建议">
+              <span class="sidebar-tucked-dot st-${stKey}">${icon}</span>
+              <span style="min-width:0;flex:1;">
+                <span style="display:block;font-weight:700;word-break:break-word;">${esc(tc.title)}</span>
+                <span style="display:block;font-size:10.5px;color:var(--muted);font-family:var(--font-mono);">${stTxt} · ${esc(shortF)}:L${tc.line || 0}</span>
+              </span>
+            </button>
+          `;
+        }
+        html += '</div>';
       }
     }
     html += '</div>';
@@ -4296,6 +4641,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         updateUrlHash();
         renderAll();
         window.scrollTo({ top: 0, behavior: "instant" });
+      });
+    });
+    sb.querySelectorAll("[data-expand-tucked]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-expand-tucked");
+        const c = DATA.aiComments.find(x => x.id === id);
+        if (!c) return;
+        STATE.aiCardExpanded[id] = true;
+        saveState();
+        jumpToLocation(c.file, c.line, false);
       });
     });
   }
@@ -4513,17 +4868,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </details>
       `;
     }
+    const typePill = im.changeType ? `<span class="badge b-purple" style="font-size:11px;">${esc(im.changeType)}</span>` : "";
+    const callerImpactTxt = im.callerImpact || im.compatibility || "";
+    const actTxt = String(im.actionRequired || "").trim();
+    const actIsNone = actTxt.startsWith("✅") || actTxt.includes("无需");
+    const actIsUrgent = !actIsNone && (actTxt.startsWith("⚡") || actTxt.includes("必须") || im.risk === "high");
+    const actCls = actIsNone ? "is-none" : (actIsUrgent ? "is-urgent" : "");
     return `
       <article class="impact-card ${riskCls}">
         <div class="impact-top">
-          <div class="impact-title">${riskDot(im.risk)}${loc}${locWarnBadge(im.locStatus)}</div>
+          <div class="impact-title">${riskDot(im.risk)}${typePill}${loc}${locWarnBadge(im.locStatus)}</div>
           ${riskBadge(im.risk)}
         </div>
-        ${im.compatibility ? `<div class="impact-compat">${esc(im.compatibility)}</div>` : ''}
-        <div class="impact-callers">
-          <span><strong>影响调用方：</strong>${esc(im.affectedCallers || "—")}</span>
-          ${!compact && im.regressionCheck ? `<div style="margin-top:3px;font-size:12px;color:var(--subtle);">回归核验：${esc(im.regressionCheck)}</div>` : ''}
-        </div>
+        <div class="impact-detail-row"><strong>涉及老功能 / 调用方：</strong>${esc(im.affectedCallers || "—")}</div>
+        ${callerImpactTxt ? `<div class="impact-detail-row"><strong>调用方受到的影响：</strong>${esc(callerImpactTxt)}</div>` : ''}
+        ${actTxt ? `<div class="impact-action ${actCls}"><strong>需要你后续做什么：</strong>${esc(actTxt)}</div>` : ''}
+        ${!compact && im.regressionCheck ? `<div style="margin-top:7px;font-size:12px;color:var(--subtle);">回归核验：${esc(im.regressionCheck)}</div>` : ''}
         ${grepHtml}
       </article>
     `;
@@ -4535,34 +4895,43 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const sf = m.surefire || {};
     const gates = m.gates || {};
     const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
-    const p0 = activeAis.filter(c => c.severity === "P0").length;
-    const p1 = activeAis.filter(c => c.severity === "P1").length;
-    const p2 = activeAis.filter(c => c.severity === "P2").length;
+    const actionableAis = activeAis.filter(c => c.needsDecision !== false);
+    const minorAis = activeAis.filter(c => c.needsDecision === false);
+    const p0 = actionableAis.filter(c => c.severity === "P0").length;
+    const p1 = actionableAis.filter(c => c.severity === "P1").length;
+    const p2 = actionableAis.filter(c => c.severity === "P2").length;
     const impDecs = DATA.implicitDecisions || [];
+    const actionableImp = impDecs.filter(d => d.needsDecision !== false);
+    const minorImp = impDecs.filter(d => d.needsDecision === false);
     const bcs = DATA.behaviorChanges || [];
     const ackBcs = bcs.filter(b => b.needsAck);
     const silentBcs = bcs.filter(b => !b.needsAck);
 
-    const pendingAiCnt = activeAis.filter(c => ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
-    const pendingImpCnt = impDecs.filter(d => !STATE.ackImplicit[d.id]).length;
+    const pendingAiCnt = actionableAis.filter(c => ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
+    const pendingImpCnt = actionableImp.filter(d => !STATE.ackImplicit[d.id]).length;
     const pendingBcCnt = ackBcs.filter(b => !STATE.ackBehaviors[b.id]).length;
-    const totalActionItems = activeAis.length + impDecs.length + ackBcs.length;
+    const totalActionItems = actionableAis.length + actionableImp.length + ackBcs.length;
     const gaps = countAuditGaps();
     const acAll = DATA.acMatrix || [];
     const ruleAll = DATA.ruleLedger || [];
 
     const sfLabel = sf.found
-      ? `🔒 Surefire ${sf.passed}/${sf.total} (${sf.totalTimeSec}s)`
+      ? `🔒 单测实跑 ${sf.passed}/${sf.total} 通过 (${sf.totalTimeSec}s)`
       : `🤖 ${gates.tests || "未发现 XML"}`;
+
+    const highlightsHtml = (m.summaryHighlights && m.summaryHighlights.length)
+      ? `<ol class="hero-highlights">${m.summaryHighlights.map(item => `<li>${esc(item)}</li>`).join("")}</ol>`
+      : "";
 
     // 顶部 Hero：左侧核心结论 + 门禁芯片，右侧 2x2 可点击指标卡
     let html = `
       <section class="hero-grid">
         <div class="hero-card">
           <div>
-            <div class="eyebrow">ROUND ${esc(m.round || 1)} · 审查结论</div>
+            <div class="eyebrow">第 ${esc(m.round || 1)} 轮 · 审查结论</div>
             <p class="hero-lead">${esc(m.summary || "暂无摘要")}</p>
-            ${m.loopHistory ? `<div class="hero-loop"><strong>回环记录：</strong>${esc(m.loopHistory)}</div>` : ''}
+            ${highlightsHtml}
+            ${m.loopHistory ? `<div class="hero-loop"><strong>审查进度：</strong>${esc(m.loopHistory)}</div>` : ''}
           </div>
           <div class="hero-chips">
             <span class="badge b-pass">编译 ${esc(gates.compile || "✅")}</span>
@@ -4579,15 +4948,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="kpi-grid">
             <button class="kpi-tile ${pendingAiCnt === 0 ? "is-clear" : (p0 || p1 ? "is-danger" : "is-warn")}" data-jump-cat="AI">
               <span class="kpi-val">${pendingAiCnt === 0 ? "✓" : pendingAiCnt}</span>
-              <span class="kpi-lbl">未决 AI 建议（共 ${activeAis.length}）</span>
+              <span class="kpi-lbl">待拍板 AI 建议（共 ${actionableAis.length}）</span>
             </button>
             <button class="kpi-tile ${pendingImpCnt === 0 ? "is-clear" : ""}" data-jump-cat="IMPLICIT">
               <span class="kpi-val">${pendingImpCnt === 0 ? "✓" : pendingImpCnt}</span>
-              <span class="kpi-lbl">隐式决策待认可（共 ${impDecs.length}）</span>
+              <span class="kpi-lbl">高影响隐式决策（共 ${actionableImp.length}）</span>
             </button>
             <button class="kpi-tile ${pendingBcCnt === 0 ? "is-clear" : "is-warn"}" data-jump-cat="BEHAVIOR">
               <span class="kpi-val">${pendingBcCnt === 0 ? "✓" : pendingBcCnt}</span>
-              <span class="kpi-lbl">行为变化待确认（共 ${ackBcs.length}）</span>
+              <span class="kpi-lbl">存量行为变化（共 ${ackBcs.length}）</span>
             </button>
             <button class="kpi-tile ${gaps.total === 0 ? "is-clear" : (gaps.ruleFails || m.brokenAnchorsCount ? "is-danger" : "is-warn")}" data-open-audit="1">
               <span class="kpi-val">${gaps.total === 0 ? "全绿" : gaps.total}</span>
@@ -4601,21 +4970,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     // Card 1: 需要你拍板的事（胶囊分类切换 + 宽松清单 + Before/After 对比条）
     const activeSeverities = [p0 > 0, p1 > 0, p2 > 0].filter(Boolean).length;
     const fFilter = activeSeverities > 1 ? (STATE.findingFilter || "ALL") : "ALL";
-    const filteredAis = fFilter === "ALL" ? activeAis : activeAis.filter(c => c.severity === fFilter);
+    const filteredAis = fFilter === "ALL" ? actionableAis : actionableAis.filter(c => c.severity === fFilter);
     const rawCat = STATE.actionCategory || "ALL";
-    const catValid = (rawCat === "AI" && activeAis.length > 0) ||
-      (rawCat === "IMPLICIT" && impDecs.length > 0) ||
+    const catValid = (rawCat === "AI" && (actionableAis.length > 0 || minorAis.length > 0)) ||
+      (rawCat === "IMPLICIT" && (actionableImp.length > 0 || minorImp.length > 0)) ||
       (rawCat === "BEHAVIOR" && (ackBcs.length > 0 || silentBcs.length > 0));
     const cat = catValid ? rawCat : "ALL";
-    const showAi = (cat === "ALL" || cat === "AI") && activeAis.length > 0;
-    const showImp = (cat === "ALL" || cat === "IMPLICIT") && impDecs.length > 0;
+    const showAi = (cat === "ALL" || cat === "AI") && (actionableAis.length > 0 || minorAis.length > 0);
+    const showImp = (cat === "ALL" || cat === "IMPLICIT") && (actionableImp.length > 0 || minorImp.length > 0);
     const showBc = (cat === "ALL" || cat === "BEHAVIOR") && (ackBcs.length > 0 || silentBcs.length > 0);
 
     const catTabs = totalActionItems ? `
       <div class="pill-tabs">
         <button class="pill-tab ${cat === "ALL" ? "active" : ""}" data-action-cat="ALL">全部 <span class="pill-count">${totalActionItems}</span></button>
-        ${activeAis.length ? `<button class="pill-tab ${cat === "AI" ? "active" : ""}" data-action-cat="AI">AI 建议 <span class="pill-count">${activeAis.length}</span></button>` : ''}
-        ${impDecs.length ? `<button class="pill-tab ${cat === "IMPLICIT" ? "active" : ""}" data-action-cat="IMPLICIT">隐式决策 <span class="pill-count">${impDecs.length}</span></button>` : ''}
+        ${actionableAis.length ? `<button class="pill-tab ${cat === "AI" ? "active" : ""}" data-action-cat="AI">AI 建议 <span class="pill-count">${actionableAis.length}</span></button>` : ''}
+        ${actionableImp.length ? `<button class="pill-tab ${cat === "IMPLICIT" ? "active" : ""}" data-action-cat="IMPLICIT">隐式决策 <span class="pill-count">${actionableImp.length}</span></button>` : ''}
         ${ackBcs.length ? `<button class="pill-tab ${cat === "BEHAVIOR" ? "active" : ""}" data-action-cat="BEHAVIOR">行为变化 <span class="pill-count">${ackBcs.length}</span></button>` : ''}
       </div>
     ` : '';
@@ -4646,76 +5015,129 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       `;
     }
 
-    if (!activeAis.length && !impDecs.length && !ackBcs.length) {
-      html += '<div class="empty-tip" style="color:var(--green);">✅ 无未决审查建议、无编码期隐式拍板、无高风险行为变化，可直接看下方全景图或放行。</div>';
+    if (!actionableAis.length && !actionableImp.length && !ackBcs.length) {
+      html += '<div class="empty-tip" style="color:var(--green);">✅ 无需要人工拍板的审查建议、隐式决策或高风险存量行为变化，可直接看下方全景图或放行。</div>';
     } else {
-      // 1.1 未决 AI 发现
+      // 1.1 未决 AI 发现（仅展示真正需要拍板的项，纯注释/单测小建议默认折叠）
       if (showAi) {
         const filterBtns = activeSeverities > 1 ? `
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-xs ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
+            <button class="btn btn-xs ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${actionableAis.length})</button>
             ${p0 ? `<button class="btn btn-xs ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>` : ''}
             ${p1 ? `<button class="btn btn-xs ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>` : ''}
             ${p2 ? `<button class="btn btn-xs ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>` : ''}
           </div>
         ` : '';
-        html += `<div class="section-subhead"><h3>未决 AI 建议 <span class="section-subhead-hint">${activeAis.length} 项</span></h3>${filterBtns}</div>`;
-        html += '<div class="action-list">';
-        for (const c of filteredAis) {
-          const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
-          const doneCls = dec.status !== "pending" ? "item-done" : "";
-          const shortFile = c.file.split("/").slice(-1)[0] || c.file;
-          const sevCls = String(c.severity || "P2").toLowerCase();
+        if (actionableAis.length) {
+          html += `<div class="section-subhead"><h3>待拍板 AI 建议 <span class="section-subhead-hint">${actionableAis.length} 项 · 仅列影响安全、事务、容错或配置边界的建议</span></h3>${filterBtns}</div>`;
+          html += '<div class="action-list">';
+          for (const c of filteredAis) {
+            const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
+            const doneCls = dec.status !== "pending" ? "item-done" : "";
+            const shortFile = c.file.split("/").slice(-1)[0] || c.file;
+            const sevCls = String(c.severity || "P2").toLowerCase();
+            html += `
+              <article class="action-row ${doneCls}">
+                <span class="action-sev ${sevCls}">${esc(c.severity)}</span>
+                <div class="action-main">
+                  <h4>${esc(c.title)}</h4>
+                  <p>${esc(c.suggestion || c.reason || "")}</p>
+                  ${c.suggestion && c.reason ? `<div class="action-alt">依据：${esc(c.reason)}</div>` : ''}
+                  <div class="action-loc">
+                    <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
+                    ${locWarnBadge(c.locStatus)}
+                    ${c.ruleRef ? `<span>· ${esc(c.ruleRef)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="action-tools">
+                  <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">${dec.status === "accepted" ? "✓ 已采纳" : "采纳"}</button>
+                  <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">${dec.status === "rejected" ? "已忽略" : "忽略"}</button>
+                </div>
+              </article>
+            `;
+          }
+          html += '</div>';
+        }
+        if (minorAis.length) {
           html += `
-            <article class="action-row ${doneCls}">
-              <span class="action-sev ${sevCls}">${esc(c.severity)}</span>
-              <div class="action-main">
-                <h4>${esc(c.title)}</h4>
-                <p>${esc(c.suggestion || c.reason || "")}</p>
-                ${c.suggestion && c.reason ? `<div class="action-alt">依据：${esc(c.reason)}</div>` : ''}
-                <div class="action-loc">
-                  <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
-                  ${locWarnBadge(c.locStatus)}
-                  ${c.ruleRef ? `<span>· ${esc(c.ruleRef)}</span>` : ''}
+            <details class="fold-card">
+              <summary>其余次要代码优化提示（${minorAis.length} 项：注释/单测小优化，不影响合并 — 点击展开）</summary>
+              <div class="fold-body">
+                <div class="action-list">
+                  ${minorAis.map(c => {
+                    const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
+                    const shortFile = c.file.split("/").slice(-1)[0] || c.file;
+                    return `
+                      <article class="action-row ${dec.status !== "pending" ? "item-done" : ""}">
+                        <span class="action-sev p2">${esc(c.severity)}</span>
+                        <div class="action-main">
+                          <h4>${esc(c.title)}</h4>
+                          <p>${esc(c.suggestion || c.reason || "")}</p>
+                          <div class="action-loc">
+                            <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
+                          </div>
+                        </div>
+                        <div class="action-tools">
+                          <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">${dec.status === "accepted" ? "✓ 已采纳" : "采纳"}</button>
+                          <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">${dec.status === "rejected" ? "已忽略" : "忽略"}</button>
+                        </div>
+                      </article>
+                    `;
+                  }).join("")}
                 </div>
               </div>
-              <div class="action-tools">
-                <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">${dec.status === "accepted" ? "✓ 已采纳" : "采纳"}</button>
-                <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">${dec.status === "rejected" ? "已忽略" : "忽略"}</button>
-              </div>
-            </article>
+            </details>
           `;
         }
-        html += '</div>';
       }
 
-      // 1.2 Coder 隐式实现决策
+      // 1.2 Coder 高影响隐式实现决策（纯工程细节默认折叠）
       if (showImp) {
-        html += `<div class="section-subhead"><h3>Coder 实现期隐式决策 <span class="section-subhead-hint">${impDecs.length} 项 · Spec 未写死、AI 自行拍板</span></h3></div>`;
-        html += '<div class="action-list">';
-        for (const d of impDecs) {
-          const sfName = (d.file || "").split("/").slice(-1)[0] || d.file;
-          const acked = !!STATE.ackImplicit[d.id];
-          html += `
-            <article class="action-row ${acked ? "item-done" : ""}">
-              <span class="action-sev dec">${esc(d.id)}</span>
-              <div class="action-main">
-                <h4>${esc(d.decision)}</h4>
-                <p>${esc(d.why)}</p>
-                ${d.alternatives ? `<div class="action-alt">备选方案：${esc(d.alternatives)}</div>` : ''}
-                <div class="action-loc">
-                  ${d.file ? `<a class="loc-link" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}${d.line ? ":L" + d.line : ""}</a>` : ''}
-                  ${locWarnBadge(d.locStatus)}
+        if (actionableImp.length) {
+          html += `<div class="section-subhead"><h3>Coder 实现期隐式决策 <span class="section-subhead-hint">${actionableImp.length} 项 · 仅列 Spec 未写死且影响运行行为/异常策略的拍板</span></h3></div>`;
+          html += '<div class="action-list">';
+          for (const d of actionableImp) {
+            const sfName = (d.file || "").split("/").slice(-1)[0] || d.file;
+            const acked = !!STATE.ackImplicit[d.id];
+            html += `
+              <article class="action-row ${acked ? "item-done" : ""}">
+                <span class="action-sev dec">${esc(d.id)}</span>
+                <div class="action-main">
+                  <h4>${esc(d.decision)}</h4>
+                  <p>${esc(d.why)}</p>
+                  ${d.alternatives ? `<div class="action-alt">备选方案：${esc(d.alternatives)}</div>` : ''}
+                  <div class="action-loc">
+                    ${d.file ? `<a class="loc-link" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}${d.line ? ":L" + d.line : ""}</a>` : ''}
+                    ${locWarnBadge(d.locStatus)}
+                  </div>
                 </div>
+                <div class="action-tools">
+                  <button class="btn btn-xs ${acked ? "btn-success" : ""}" data-ack-imp="${esc(d.id)}">${acked ? "✓ 已认可" : "认可"}</button>
+                  <button class="btn btn-xs" data-imp-challenge="${esc(d.id)}" data-file="${esc(d.file)}" data-line="${d.line || 0}" data-title="${esc(d.decision)}" data-alt="${esc(d.alternatives || '')}">改用备选</button>
+                </div>
+              </article>
+            `;
+          }
+          html += '</div>';
+        }
+        if (minorImp.length) {
+          html += `
+            <details class="fold-card">
+              <summary>其余常规工程实现细节（${minorImp.length} 项：判空防御/参数位置/测试写法，无需拍板 — 点击查看）</summary>
+              <div class="fold-body">
+                ${minorImp.map(d => {
+                  const sfName = (d.file || "").split("/").slice(-1)[0] || "";
+                  return `
+                    <div style="padding:8px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
+                      <div style="font-weight:700;color:var(--text);">${esc(d.id)} · ${esc(d.decision)} ${sfName ? `<a class="loc-link" style="margin-left:6px;" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}:L${d.line || 0}</a>` : ''}</div>
+                      <div style="color:var(--muted);margin-top:3px;">${esc(d.why)}</div>
+                    </div>
+                  `;
+                }).join("")}
               </div>
-              <div class="action-tools">
-                <button class="btn btn-xs ${acked ? "btn-success" : ""}" data-ack-imp="${esc(d.id)}">${acked ? "✓ 已认可" : "认可"}</button>
-                <button class="btn btn-xs" data-imp-challenge="${esc(d.id)}" data-file="${esc(d.file)}" data-line="${d.line || 0}" data-title="${esc(d.decision)}" data-alt="${esc(d.alternatives || '')}">改用备选</button>
-              </div>
-            </article>
+            </details>
           `;
         }
-        html += '</div>';
       }
 
       // 1.3 需确认的存量行为变化（双栏 Before / After 对比条）
@@ -4781,7 +5203,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const hiMedImpacts = impacts.filter(im => im.risk === "high" || im.risk === "medium");
     const lowImpacts = impacts.filter(im => im.risk !== "high" && im.risk !== "medium");
 
-    html += '<div class="card" id="impactCard"><div class="eyebrow" style="margin-bottom:4px;">BLAST RADIUS</div><h2>3. 存量影响面与调用点</h2>';
+    html += '<div class="card" id="impactCard"><div class="eyebrow" style="margin-bottom:4px;">BLAST RADIUS</div><h2>3. 存量影响面与调用点</h2><p class="section-intro">只列本次改动修改或波及到的「既有老代码 / 老接口 / 老表结构」（纯新增功能不在此列）。每张卡片明确给出「调用方受到的具体影响」以及「需要你后续做什么」；标注高/中风险代表波及面较广或涉及发布顺序，若已在本次改动内同步处理完会标绿说明无需额外操作。</p>';
     if (!impacts.length) {
       html += '<div class="empty-tip">✅ 本次为纯增量改动，未触及既有共享契约或存量核心方法。</div>';
     } else {
@@ -4853,6 +5275,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (act === "accept") cur.status = cur.status === "accepted" ? "pending" : "accepted";
         else if (act === "reject") cur.status = cur.status === "rejected" ? "pending" : "rejected";
         STATE.aiDecisions[id] = cur;
+        if (cur.status !== "pending") STATE.aiCardExpanded[id] = false;
         saveState();
         renderAll();
       });
@@ -4914,7 +5337,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <h4>${esc(fm.scenario)}</h4>
             ${evidenceBadge(fm.evidenceLevel, fm.evidenceLabel)}
           </div>
-          <div class="defense-body"><strong>预期防御：</strong>${esc(fm.expected)}</div>
+          <div class="defense-body"><strong>已实现防御：</strong>${esc(fm.expected)}</div>
+          ${fm.gap ? `<div class="defense-gap"><strong>⚠️ 尚未覆盖 / 风险缺口：</strong>${esc(fm.gap)}</div>` : ''}
           <div class="defense-foot">${evLoc}${esc(fm.evidence || "")}</div>
         </article>
       `;
@@ -5010,7 +5434,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
           <button class="btn btn-sm" id="btnBackOverview">← 返回拍板总览</button>
         </div>
-        <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">去 AI 味审计：${esc(m.slopAudit || "通过")}</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">代码风格与精简度：${esc(m.slopAudit || "通过")}</div>
         <div class="audit-stat-grid">
           <button class="kpi-tile ${sf.found && sf.failures === 0 && sf.errors === 0 ? "is-clear" : "is-warn"}" data-audit-tab="ALL">
             <span class="kpi-val">${sf.found ? sf.passed + "/" + sf.total : "—"}</span>
@@ -5051,6 +5475,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             </div>
             <span class="badge ${fmAttention.length ? "b-warn" : "b-pass"}">${fmAttention.length ? fmAttention.length + " 项待实测" : "全部已实测"}</span>
           </div>
+          <p class="section-intro">下方「已实现防御」均为本次代码中已经落地的防护逻辑；右侧徽章区分当前验证程度（单测已实证 / 代码已写但需连真实环境跑 /verify）；若存在未覆盖的缺口会单独标红提示。</p>
       `;
       if (fmAttention.length) {
         html += `<div class="section-subhead" style="margin-top:0;padding-top:0;border-top:none;"><h3>⚠️ 需关注或待 /verify 实测 <span class="section-subhead-hint">${fmAttention.length} / ${fms.length}</span></h3></div>${renderFmCards(fmAttention, false)}`;
@@ -5247,13 +5672,31 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ai-act="accept" data-ai-id="${esc(c.id)}">采纳让 AI 改</button>
           <button class="btn btn-xs" data-ai-act="note" data-ai-id="${esc(c.id)}">补充说明</button>
           <button class="btn btn-xs" data-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
+          <button class="btn btn-xs" data-ai-act="collapse" data-ai-id="${esc(c.id)}" style="margin-left:auto;">收起至左侧</button>
         </div>
       </div>
     `;
   }
 
+  function renderGutterAiPill(filePath, lineNum) {
+    const ais = DATA.aiComments.filter(c => c.file === filePath && c.line === lineNum && !isAiCardExpanded(c));
+    if (!ais.length) return "";
+    const ids = ais.map(c => c.id).join(",");
+    const statuses = ais.map(c => c.fixedInLoop ? "fixed" : ((STATE.aiDecisions[c.id] || {}).status || "pending"));
+    const primary = statuses.includes("accepted") ? "accepted"
+      : statuses.includes("pending") ? "pending"
+      : statuses.includes("fixed") ? "fixed" : "rejected";
+    const icon = primary === "accepted" || primary === "fixed" ? "✓" : primary === "rejected" ? "⊘" : "💬";
+    const label = ais.length > 1 ? icon + ais.length : icon;
+    const tip = ais.map(c => {
+      const st = c.fixedInLoop ? "已修" : ((STATE.aiDecisions[c.id] || {}).status === "accepted" ? "已采纳" : (STATE.aiDecisions[c.id] || {}).status === "rejected" ? "已忽略" : "已收起");
+      return `[${st}] ${c.title}`;
+    }).join("；") + "（点击展开）";
+    return `<button class="gutter-ai-pill st-${primary}" data-toggle-gutter-ai="${esc(ids)}" title="${esc(tip)}">${label}</button>`;
+  }
+
   function renderInlineThreads(filePath, lineNum) {
-    const ais = DATA.aiComments.filter(c => c.file === filePath && c.line === lineNum);
+    const ais = DATA.aiComments.filter(c => c.file === filePath && c.line === lineNum && isAiCardExpanded(c));
     const humans = STATE.humanComments.filter(c => c.file === filePath && c.line === lineNum);
     if (!ais.length && !humans.length) return "";
     let out = ais.map(renderSingleAiCard).join("");
@@ -5376,11 +5819,31 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     `;
   }
 
-  function renderHunkRows(hunk) {
+  function renderHunkRows(hunk, callLinks) {
     const eff = buildEffectiveLinesForHunk(hunk);
     const isSplit = STATE.viewMode === "split" && !eff.isFullMethod;
     const colspan = isSplit ? 6 : 4;
     let rows = renderHunkHeaderRow(hunk, colspan, eff.isFullMethod);
+
+    const linksByLine = {};
+    for (const cl of (callLinks || [])) {
+      if (!cl || !cl.line) continue;
+      if (cl.file && cl.file !== hunk.file) continue;
+      if (!linksByLine[cl.line]) linksByLine[cl.line] = [];
+      linksByLine[cl.line].push(cl);
+    }
+
+    const formatCodeWithCalls = (rawText, lineNo) => {
+      let codeHtml = highlightCode(rawText);
+      const cls = lineNo != null ? (linksByLine[lineNo] || []) : [];
+      if (!cls.length) return { html: codeHtml, hasCall: false };
+      let pills = "";
+      for (const cl of cls) {
+        if (cl.match) codeHtml = highlightCallTokenInHtml(codeHtml, cl.match);
+        pills += `<button class="call-jump-pill" data-goto-step="${cl.targetStep}" title="点击跳转到步骤 ${cl.targetStep}">↘ ${esc(cl.label || ("调用步骤 " + cl.targetStep))}</button>`;
+      }
+      return { html: codeHtml + pills, hasCall: true };
+    };
 
     if (eff.canExpandUp) {
       rows += `<tr class="expand-row"><td colspan="${colspan}" data-expand-ctx="${hunk.id}" data-dir="up">↑ 向上展开 20 行上下文（当前起始 L${eff.upStart}）</td></tr>`;
@@ -5391,16 +5854,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const sign = ln.type === "add" ? "+" : ln.type === "del" ? "-" : " ";
         const anchorLine = ln.newLine != null ? ln.newLine : (ln.oldLine || 0);
         const canComment = ln.newLine != null;
+        const gutterPill = canComment ? renderGutterAiPill(hunk.file, ln.newLine) : "";
         const plusBtn = canComment
           ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${ln.newLine}" data-snippet="${esc(ln.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
           : "";
         const extCls = ln.extCtx ? " ext-ctx" : "";
+        const formatted = formatCodeWithCalls(ln.text, ln.type !== "del" ? ln.newLine : null);
+        const callCls = formatted.hasCall ? " call-link-row" : "";
         rows += `
-          <tr class="diff-row ${ln.type}${extCls}" data-file="${esc(hunk.file)}" data-line="${anchorLine}">
-            <td class="ln-col">${plusBtn}${ln.oldLine != null ? ln.oldLine : ""}</td>
-            <td class="ln-col">${ln.newLine != null ? ln.newLine : ""}</td>
+          <tr class="diff-row ${ln.type}${extCls}${callCls}" data-file="${esc(hunk.file)}" data-line="${anchorLine}">
+            <td class="ln-col${gutterPill ? " has-gutter-ai" : ""}">${gutterPill}${ln.oldLine != null ? ln.oldLine : ""}</td>
+            <td class="ln-col">${plusBtn}${ln.newLine != null ? ln.newLine : ""}</td>
             <td class="sign-col">${sign}</td>
-            <td class="code-col">${highlightCode(ln.text)}</td>
+            <td class="code-col">${formatted.html}</td>
           </tr>
         `;
         if (canComment) {
@@ -5415,11 +5881,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       while (i < list.length) {
         const cur = list[i];
         if (cur.type === "ctx") {
+          const gutterPill = renderGutterAiPill(hunk.file, cur.newLine);
           const plusBtn = `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${cur.newLine}" data-snippet="${esc(cur.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`;
+          const formatted = formatCodeWithCalls(cur.text, cur.newLine);
+          const callCls = formatted.hasCall ? " call-link-row" : "";
           rows += `
-            <tr class="diff-row ctx${cur.extCtx ? " ext-ctx" : ""}" data-file="${esc(hunk.file)}" data-line="${cur.newLine}">
+            <tr class="diff-row ctx${cur.extCtx ? " ext-ctx" : ""}${callCls}" data-file="${esc(hunk.file)}" data-line="${cur.newLine}">
               <td class="ln-col">${cur.oldLine != null ? cur.oldLine : ""}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
-              <td class="ln-col">${plusBtn}${cur.newLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
+              <td class="ln-col${gutterPill ? " has-gutter-ai" : ""}">${gutterPill}${plusBtn}${cur.newLine}</td><td class="sign-col"> </td><td class="code-col">${formatted.html}</td>
             </tr>
           `;
           const th = renderInlineThreads(hunk.file, cur.newLine);
@@ -5433,17 +5902,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const maxLen = Math.max(dels.length, adds.length);
           for (let k = 0; k < maxLen; k++) {
             const d = dels[k], a = adds[k];
+            const gutterPill = a ? renderGutterAiPill(hunk.file, a.newLine) : "";
             const plusBtn = a
               ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${a.newLine}" data-snippet="${esc(a.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
               : "";
+            const formatted = a ? formatCodeWithCalls(a.text, a.newLine) : { html: "", hasCall: false };
+            const callCls = formatted.hasCall ? " call-link-row" : "";
             rows += `
-              <tr class="diff-row" data-file="${esc(hunk.file)}" data-line="${a ? a.newLine : (d ? d.oldLine : 0)}">
+              <tr class="diff-row${callCls}" data-file="${esc(hunk.file)}" data-line="${a ? a.newLine : (d ? d.oldLine : 0)}">
                 <td class="ln-col" style="${d ? "background:var(--red-num)" : ""}">${d ? d.oldLine : ""}</td>
                 <td class="sign-col" style="${d ? "background:var(--red-line)" : ""}">${d ? "-" : ""}</td>
                 <td class="code-col" style="${d ? "background:var(--red-line)" : ""}">${d ? highlightCode(d.text) : ""}</td>
-                <td class="ln-col" style="${a ? "background:var(--green-num)" : ""}">${plusBtn}${a ? a.newLine : ""}</td>
+                <td class="ln-col${gutterPill ? " has-gutter-ai" : ""}" style="${a ? "background:var(--green-num)" : ""}">${gutterPill}${plusBtn}${a ? a.newLine : ""}</td>
                 <td class="sign-col" style="${a ? "background:var(--green-line)" : ""}">${a ? "+" : ""}</td>
-                <td class="code-col" style="${a ? "background:var(--green-line)" : ""}">${a ? highlightCode(a.text) : ""}</td>
+                <td class="code-col" style="${a ? "background:var(--green-line)" : ""}">${a ? formatted.html : ""}</td>
               </tr>
             `;
             if (a) {
@@ -5462,28 +5934,28 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     return rows;
   }
 
-  function renderDiffTableForHunks(hunks) {
+  function renderDiffTableForHunks(hunks, callLinks) {
     const anyFull = hunks.some(h => !!STATE.fullMethodHunks[h.id]);
     const useSplit = STATE.viewMode === "split" && !anyFull;
     const colgroup = useSplit
-      ? '<colgroup><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"></colgroup>'
-      : '<colgroup><col style="width:48px"><col style="width:48px"><col style="width:20px"><col></colgroup>';
+      ? '<colgroup><col style="width:56px"><col style="width:20px"><col style="width:calc(50% - 76px)"><col style="width:56px"><col style="width:20px"><col style="width:calc(50% - 76px)"></colgroup>'
+      : '<colgroup><col style="width:56px"><col style="width:56px"><col style="width:20px"><col></colgroup>';
     return `
       <div class="diff-wrap">
-        <table class="diff-table">${colgroup}<tbody>${hunks.map(renderHunkRows).join("")}</tbody></table>
+        <table class="diff-table">${colgroup}<tbody>${hunks.map(h => renderHunkRows(h, callLinks)).join("")}</tbody></table>
       </div>
     `;
   }
 
   function renderReadOnlyContextBox(ctx) {
     const body = ctx.verified && ctx.lines && ctx.lines.length
-      ? `<div class="diff-wrap"><table class="diff-table"><colgroup><col style="width:52px"><col></colgroup><tbody>` +
+      ? `<div class="diff-wrap"><table class="diff-table"><colgroup><col style="width:56px"><col></colgroup><tbody>` +
         ctx.lines.map(l => `<tr class="diff-row ext-ctx"><td class="ln-col">${l.lineNo}</td><td class="code-col">${highlightCode(l.text)}</td></tr>`).join("") +
         `</tbody></table></div>`
       : `<div style="padding:8px 12px;color:var(--red);font-size:12px;">⚠️ 无法实读上下文：${esc(ctx.error || "空内容")}</div>`;
     return `
       <details class="ctx-box">
-        <summary>📎 ${esc(ctx.label)} <span class="meta-sub">(${esc(ctx.file)}:L${ctx.startLine}-L${ctx.endLine} · 脚本实读未改动源码)</span></summary>
+        <summary>📖 参考源码（未改动）：${esc(ctx.label)} <span class="meta-sub">(${esc(ctx.file)}:L${ctx.startLine}-L${ctx.endLine})</span></summary>
         ${body}
       </details>
     `;
@@ -5504,10 +5976,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const hasSteps = !!(group.steps && group.steps.length);
     const curStepIdx = STATE.activeStep[group.id] || 1;
 
-    // Sticky 链路/目录条（业务链用 → 调用箭头，底座用 · 并列目录）
+    // Sticky 链路/目录条（按每步 relation 精准区分：→ 同步调用 / ⋯▸ 后续时机 / ｜ 并列入口或配套字段）
     const isParallelFlow = group.flowType === "parallel" || group.kind === "foundation" || group.kind === "shared" || group.kind === "impact";
     const flowLabel = isParallelFlow ? "包含内容" : "调用链路";
-    const flowSep = isParallelFlow ? '<span class="flow-sep">·</span>' : '<span class="flow-arrow">→</span>';
     const flowHtml = (group.flow && group.flow.length)
       ? `<div class="flow-strip"><span class="flow-label">${flowLabel}</span>` +
         group.flow.map((fl, idx) => {
@@ -5517,8 +5988,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const dataAttr = stNum
             ? `data-flow-step="${stNum}"`
             : (fl.file ? `data-jump-file="${esc(fl.file)}" data-jump-line="${fl.line || 0}"` : "");
-          return `<button class="flow-node${stCls}${activeCls}" ${dataAttr}>${stNum ? stNum + ". " : ""}${esc(fl.label)}</button>`;
-        }).join(flowSep) + `</div>`
+          let sepHtml = "";
+          if (idx > 0) {
+            if (isParallelFlow) sepHtml = '<span class="flow-sep">·</span>';
+            else if (fl.relation === "sibling") sepHtml = '<span class="flow-sep-sibling" title="并列独立入口，与前一步无直接调用关系">｜</span>';
+            else if (fl.relation === "model") sepHtml = '<span class="flow-sep-sibling" title="本功能配套新增的实体/DTO/契约字段">｜</span>';
+            else if (fl.relation === "lifecycle") sepHtml = '<span class="flow-sep-lifecycle" title="跨请求后续阶段">⋯ 后续时机 ⋯▸</span>';
+            else sepHtml = '<span class="flow-arrow">→</span>';
+          }
+          return `${sepHtml}<button class="flow-node${stCls}${activeCls}" ${dataAttr}>${stNum ? stNum + ". " : ""}${esc(fl.label)}</button>`;
+        }).join("") + `</div>`
       : "";
 
     const entryHtml = group.entryPoint
@@ -5601,7 +6080,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 <span class="meta-sub" data-hunk-cnt="${fh.length}">${fh.length} 块 · ${isCollapsed ? "已收起" : "点击收起"}</span>
               </div>
               <div class="step-file-body">
-                ${renderDiffTableForHunks(fh)}
+                ${renderDiffTableForHunks(fh, st.callLinks)}
               </div>
             </div>
           `;
@@ -5609,23 +6088,38 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         const prevStep = group.steps.find(x => x.index === st.index - 1);
         const nextStep = group.steps.find(x => x.index === st.index + 1);
+        const relBadge = st.relation === "sibling" ? '<span class="badge b-purple">并列独立入口</span>'
+          : st.relation === "model" ? '<span class="badge b-muted">本功能新增字段 / 契约</span>'
+          : st.relation === "lifecycle" ? '<span class="badge b-info">后续生命周期</span>'
+          : '';
+        const callerChips = (st.calledFrom || []).map(cf =>
+          `<button class="step-caller-chip" data-jump-file="${esc(cf.file)}" data-jump-line="${cf.line || 0}" title="点击回到调用点所在行">↖ 由步骤 ${cf.fromStep} L${cf.line} 调用</button>`
+        ).join("");
+        const entryTagHtml = st.entryTag ? `<div class="step-entry-tag">🔀 ${esc(st.entryTag)}</div>` : "";
+        const nextPrefix = !nextStep ? "" : nextStep.relation === "sibling" ? "并列入口："
+          : nextStep.relation === "model" ? "本功能新增字段："
+          : nextStep.relation === "lifecycle" ? "后续阶段："
+          : "下一步：";
 
         html += `
-          <article class="step-card" data-step-card="${st.index}">
+          <article class="step-card ${st.relation === "model" ? "is-model-step" : ""}" data-step-card="${st.index}">
             <div class="step-head">
               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <span class="step-num">${st.index}/${group.steps.length}</span>
                 <strong style="font-size:14px;">${esc(st.title)}</strong>
+                ${relBadge}
+                ${callerChips}
                 ${refBadges}
               </div>
             </div>
             <div>
+              ${entryTagHtml}
               <div class="step-narrative">${esc(st.narrative)}</div>
               ${(st.context || []).map(renderReadOnlyContextBox).join("")}
               ${codeBlocks || ((st.context && st.context.length) ? '' : '<div class="empty-tip" style="padding:0 20px 12px;">本步骤无额外 Diff 块。</div>')}
               <div class="step-foot">
                 <div>${prevStep ? `<button class="btn btn-xs" data-goto-step="${prevStep.index}">← 上一步：${esc(prevStep.title)}</button>` : ''}</div>
-                <div>${nextStep ? `<button class="btn btn-xs btn-primary" data-goto-step="${nextStep.index}">下一步：${esc(nextStep.title)} →</button>` : '<span class="badge b-pass">业务链路导读完成</span>'}</div>
+                <div>${nextStep ? `<button class="btn btn-xs btn-primary" data-goto-step="${nextStep.index}">${nextPrefix}${esc(nextStep.title)} →</button>` : '<span class="badge b-pass">业务链路导读完成</span>'}</div>
               </div>
             </div>
           </article>
@@ -5799,7 +6293,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         renderGroup(gid);
         setTimeout(() => {
           const card = document.querySelector(`[data-step-card="${st}"]`);
-          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+          if (card) {
+            card.scrollIntoView({ behavior: "smooth", block: "start" });
+            card.classList.add("step-focused");
+            setTimeout(() => card.classList.remove("step-focused"), 1400);
+          }
         }, 40);
       });
     });
@@ -5877,15 +6375,32 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const id = btn.getAttribute("data-ai-id");
         const act = btn.getAttribute("data-ai-act");
         const cur = STATE.aiDecisions[id] || { status: "pending", note: "" };
-        if (act === "accept") cur.status = cur.status === "accepted" ? "pending" : "accepted";
-        else if (act === "reject") cur.status = cur.status === "rejected" ? "pending" : "rejected";
-        else if (act === "note") {
+        let msg = "已收起至左侧，点击行号左侧图标或左侧栏可随时展开";
+        if (act === "accept") {
+          cur.status = "accepted";
+          msg = "已采纳并收起至左侧（不打断阅读）";
+        } else if (act === "reject") {
+          cur.status = "rejected";
+          msg = "已忽略并收起至左侧（不打断阅读）";
+        } else if (act === "note") {
           const val = prompt("请输入你对这条 AI 建议的补充修改说明：", cur.note || "");
           if (val === null) return;
           cur.note = val.trim();
           if (cur.note) cur.status = "accepted";
+          msg = "已保存说明并收起至左侧";
         }
         STATE.aiDecisions[id] = cur;
+        STATE.aiCardExpanded[id] = false;
+        saveState();
+        renderAll();
+        toast(msg);
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-gutter-ai]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const ids = (btn.getAttribute("data-toggle-gutter-ai") || "").split(",").filter(Boolean);
+        for (const id of ids) STATE.aiCardExpanded[id] = true;
         saveState();
         renderAll();
       });

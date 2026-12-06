@@ -55,6 +55,7 @@ public class OrderService {
     private final OrderEventProducer orderEventProducer;
     private final OrderHubProperties properties;
     private final ObjectMapper objectMapper;
+    private final ExpiredOrderCloser expiredOrderCloser;
 
     @Transactional(rollbackFor = Exception.class)
     public Order createOrder(String userId, String idempotencyKey, CreateOrderRequest request) {
@@ -112,7 +113,7 @@ public class OrderService {
                     .couponCode(request.getCouponCode())
                     .orderNo(orderNo)
                     .build());
-            updated = productMapper.deductStock(sku, request.getQuantity());
+            updated = productMapper.deductStockAboveSafety(sku, request.getQuantity());
         } catch (BizException ex) {
             // 只有 RPC 调用失败（读超时/响应丢失）才会出现下游已提交核销而本地回滚，需按同一订单号退券；
             // COUPON_INVALID / COUPON_EXHAUSTED 等确定性业务拒绝在下游已回滚，重复退券无意义
@@ -145,6 +146,7 @@ public class OrderService {
         order.setTotalAmountCents(pricing.getPayableAmountCents());
         order.setCouponCode(pricing.getAppliedCouponCode());
         order.setStatus("PENDING_PAYMENT");
+        order.setExpiresAt(LocalDateTime.now().plusMinutes(properties.getRules().getAutoCancelMinutes()));
         order.setRemark(request.getRemark());
 
         try {
@@ -174,7 +176,10 @@ public class OrderService {
         if (!"ON_SALE".equals(product.getStatus())) {
             throw new BizException(ErrorCode.PRODUCT_OFF_SALE, "商品已下架: " + sku);
         }
-        if (product.getStock() == null || product.getStock() < request.getQuantity()) {
+        // 下单可售量 = stock - safety_stock（未配置安全库存按 0 计），与扣减 SQL 口径一致
+        long available = product.getStock() == null ? 0L
+                : (long) product.getStock() - (product.getSafetyStock() == null ? 0 : product.getSafetyStock());
+        if (available < request.getQuantity()) {
             throw new BizException(ErrorCode.INSUFFICIENT_STOCK, "商品库存不足: " + sku);
         }
 
@@ -245,14 +250,48 @@ public class OrderService {
     @Transactional(rollbackFor = Exception.class)
     public Order payOrder(String userId, String orderNo) {
         Order order = getOrder(userId, orderNo);
-        int updated = orderMapper.updateStatusIfMatch(orderNo, "PENDING_PAYMENT", "PAID");
+        // 条件更新是唯一支付闸门：超时或非待支付均返回 0
+        int updated = orderMapper.updateStatusToPaidIfNotExpired(orderNo, LocalDateTime.now());
         if (updated == 0) {
+            LocalDateTime expiredCheck = LocalDateTime.now();
+            if (order.getExpiresAt() != null && !expiredCheck.isBefore(order.getExpiresAt())) {
+                throw new BizException(ErrorCode.ORDER_EXPIRED, "订单已超时，无法支付: " + orderNo);
+            }
             throw new BizException(ErrorCode.INVALID_ORDER_STATUS,
                     "只有 PENDING_PAYMENT 状态的订单可以支付，当前状态: " + order.getStatus());
         }
         order.setStatus("PAID");
         publishAfterCommit(order, "ORDER_PAID");
         return getOrder(userId, orderNo);
+    }
+
+    /**
+     * 批量关闭超时待支付订单。方法本身不得处于事务中：逐笔关单由 {@link ExpiredOrderCloser} 独立事务提交，
+     * 提交成功后才退券与发事件，避免长事务与"事件先于关单提交"。
+     */
+    public int closeExpiredOrders(int limit) {
+        if (limit < 1 || limit > 200) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "limit 必须在 1..200 之间");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        List<Order> candidates = orderMapper.selectExpiredPendingOrders(now, limit);
+        int closed = 0;
+        for (Order order : candidates) {
+            try {
+                if (!expiredOrderCloser.closeOne(order, now)) {
+                    continue;
+                }
+            } catch (Exception ex) {
+                // 单笔失败不阻断整批；CAS 未成功即未回补库存，留待下一轮扫描重试
+                log.error("Failed to close expired order: orderNo={}", order.getOrderNo(), ex);
+                continue;
+            }
+            order.setStatus("CANCELLED");
+            pricingRiskRpcGateway.releaseCouponSafely(order.getCouponCode(), order.getOrderNo());
+            publishAfterCommit(order, "ORDER_EXPIRED");
+            closed++;
+        }
+        return closed;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -382,6 +421,7 @@ public class OrderService {
             case "ORDER_PAID" -> "订单已支付";
             case "ORDER_CANCELLED" -> "订单已取消";
             case "ORDER_REFUNDED" -> "订单已退款";
+            case "ORDER_EXPIRED" -> "订单超时关闭";
             default -> eventType;
         };
     }
@@ -404,7 +444,9 @@ public class OrderService {
     }
 
     private long recentValidAmount(String userId) {
-        Long amount = orderMapper.sumRecentValidOrderAmountCents(userId, LocalDateTime.now().minusHours(24));
+        // since 与 now 取同一时刻快照，避免聚合窗口随调用抖动
+        LocalDateTime now = LocalDateTime.now();
+        Long amount = orderMapper.sumRecentValidOrderAmountCents(userId, now.minusHours(24), now);
         return amount == null ? 0L : amount;
     }
 

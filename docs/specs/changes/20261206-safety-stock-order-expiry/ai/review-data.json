@@ -1,0 +1,1033 @@
+{
+  "meta": {
+    "schemaVersion": 3,
+    "title": "商品安全库存 + 待支付订单超时失效 + 批量超时关单",
+    "changeDir": "docs/specs/changes/20261206-safety-stock-order-expiry",
+    "round": 1,
+    "verdict": "PASS_WITH_COMMENTS",
+    "summary": "本次上线 3 项核心能力（59 项单元测试全绿，未发现阻断性 Bug）：",
+    "summaryHighlights": [
+      "下单与下单预览不再卖出商品预留的安全库存；",
+      "新建待支付订单自动带上过期时间，超时后禁止支付且不再占满近 24 小时风控额度；",
+      "新增批量超时关单接口，逐单独立关闭并自动归还库存与优惠券。"
+    ],
+    "slopAudit": "通过（未新增第三方依赖、无多余抽象层，代码风格与现有仓库保持一致）",
+    "gates": {
+      "compile": "✅ BUILD SUCCESS",
+      "tests": "✅ 59/59",
+      "staticAnalysis": "未配置"
+    },
+    "loopHistory": "第 1 轮自动审查未发现必改的阻断性 Bug，无需自动返工；剩余 4 条偏安全、事务与超时的可选加固建议与 1 条异常容错策略待你决定。"
+  },
+  "title": "商品安全库存 + 待支付订单超时失效 + 批量超时关单",
+  "changeDir": "docs/specs/changes/20261206-safety-stock-order-expiry",
+  "round": 1,
+  "verdict": "PASS_WITH_COMMENTS",
+  "summary": "本次上线 3 项核心能力（59 项单元测试全绿，未发现阻断性 Bug）：",
+  "summaryHighlights": [
+    "下单与下单预览不再卖出商品预留的安全库存；",
+    "新建待支付订单自动带上过期时间，超时后禁止支付且不再占满近 24 小时风控额度；",
+    "新增批量超时关单接口，逐单独立关闭并自动归还库存与优惠券。"
+  ],
+  "slopAudit": "通过（未新增第三方依赖、无多余抽象层，代码风格与现有仓库保持一致）",
+  "gates": {
+    "compile": "✅ BUILD SUCCESS",
+    "tests": "✅ 59/59",
+    "staticAnalysis": "未配置"
+  },
+  "loopHistory": "第 1 轮自动审查未发现必改的阻断性 Bug，无需自动返工；剩余 4 条偏安全、事务与超时的可选加固建议与 1 条异常容错策略待你决定。",
+  "decisions": [
+    {
+      "id": "D-1",
+      "title": "下单扣减与人工调库使用两条 SQL",
+      "choice": "新增 deductStockAboveSafety 专供下单；deductStock 原样保留给 adjustStock",
+      "impl": [
+        { "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java", "line": 11, "label": "ProductMapper#deductStockAboveSafety 声明" },
+        { "file": "order-service/src/main/resources/mapper/ProductMapper.xml", "line": 14, "label": "安全库存扣减 SQL" },
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 116, "label": "createOrder 改走安全库存扣减" },
+        { "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java", "line": 77, "label": "adjustStock 仍用 deductStock" }
+      ],
+      "tests": [
+        "OrderServiceTest#createOrder_happyPath_persistsAndPublishesEvent",
+        "ProductServiceTest#adjustStock_whenNegativeDelta_deductsViaPlainDeductStockNotSafetyAware"
+      ]
+    },
+    {
+      "id": "D-2",
+      "title": "expires_at 由应用层写入、DB 允许 NULL",
+      "choice": "列 DATETIME NULL；createOrder 显式写入 now + autoCancelMinutes",
+      "impl": [
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 149, "label": "createOrder 写入 expiresAt" },
+        { "file": "sql/init.sql", "line": 70, "label": "t_order.expires_at 可空" },
+        { "file": "sql/migration_20261206_safety_stock_order_expiry.sql", "line": 11, "label": "存量库增量迁移" }
+      ],
+      "tests": [
+        "OrderServiceTest#createOrder_setsExpiresAtFromAutoCancelMinutesRule"
+      ]
+    },
+    {
+      "id": "D-3",
+      "title": "支付以「未超时」条件更新作为唯一闸门",
+      "choice": "单条 SQL 同时校验 PENDING_PAYMENT 与未超时，影响行数 0 时按快照分流错误码",
+      "impl": [
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 254, "label": "payOrder 条件更新" },
+        { "file": "order-service/src/main/resources/mapper/OrderMapper.xml", "line": 34, "label": "updateStatusToPaidIfNotExpired" },
+        { "file": "order-service/src/main/resources/mapper/OrderMapper.xml", "line": 9, "label": "幂等查询补 expires_at 列" }
+      ],
+      "tests": [
+        "OrderServiceTest#payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate",
+        "OrderServiceTest#payOrder_whenOrderAlreadyExpired_throwsOrderExpiredWithoutPublishing"
+      ]
+    },
+    {
+      "id": "D-4",
+      "title": "风控聚合在 SQL 内排除已超时待支付单",
+      "choice": "PAID 全额计入；PENDING_PAYMENT 仅 expires_at 为空或未过期计入",
+      "impl": [
+        { "file": "order-service/src/main/resources/mapper/OrderMapper.xml", "line": 16, "label": "sumRecentValidOrderAmountCents" },
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 449, "label": "recentValidAmount 三参调用" }
+      ],
+      "tests": [
+        "OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing",
+        "OrderServiceTest#previewOrder_whenRiskRejected_returnsDecisionWithAmountsWithoutSideEffects"
+      ]
+    },
+    {
+      "id": "D-5",
+      "title": "批量关单逐单独立事务 + 事务外退券/发 MQ",
+      "choice": "closeExpiredOrders 无事务；closeOne 独立事务 CAS+回补；提交后再退券与发事件",
+      "impl": [
+        { "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java", "line": 22, "label": "closeOne 独立事务" },
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 272, "label": "closeExpiredOrders 无 @Transactional" }
+      ],
+      "tests": [
+        "OrderServiceTest#closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne",
+        "ExpiredOrderCloserTest#closeOne_whenCasHits_restoresStockAndReturnsTrue"
+      ]
+    },
+    {
+      "id": "D-6",
+      "title": "关单入口契约",
+      "choice": "POST /api/v1/orders/close-expired，limit 默认 50、范围 1..200，返回关闭笔数",
+      "impl": [
+        { "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "line": 48, "label": "closeExpiredOrders 路由" },
+        { "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 273, "label": "limit 边界校验" }
+      ],
+      "tests": [
+        "OrderServiceTest#closeExpiredOrders_whenLimitOutOfRange_throwsParamInvalidWithoutScanning",
+        "OrderServiceTest#closeExpiredOrders_whenCloseOneReturnsTrueThenFalse_countsOnlyClosedOrders"
+      ]
+    }
+  ],
+  "behaviorChanges": [
+    {
+      "id": "B-1",
+      "scenario": "下单/预览可售库存口径",
+      "before": "stock >= quantity 即可下单",
+      "after": "stock - safety_stock >= quantity；存量商品默认 0，行为不变",
+      "who": "存量商品（仅配置安全库存后生效）",
+      "needsAck": true,
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 116
+    },
+    {
+      "id": "B-2",
+      "scenario": "后台人工调库 adjustStock",
+      "before": "仅要求 stock >= 扣减量",
+      "after": "保持不变：运营可把 stock 调减到低于 safety_stock",
+      "who": "运营调库接口",
+      "needsAck": false,
+      "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+      "line": 77
+    },
+    {
+      "id": "B-3",
+      "scenario": "新建待支付订单",
+      "before": "订单无过期概念，永久可支付",
+      "after": "写入 expires_at = now + 配置分钟数（默认 30）；历史 NULL 单不超时",
+      "who": "新订单 / 历史订单",
+      "needsAck": true,
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 149
+    },
+    {
+      "id": "B-4",
+      "scenario": "支付已超时订单",
+      "before": "只要 PENDING_PAYMENT 即可支付",
+      "after": "返回 409 ORDER_EXPIRED，无状态变更与事件；历史 NULL 单仍可支付",
+      "who": "全部支付调用方",
+      "needsAck": true,
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 257
+    },
+    {
+      "id": "B-5",
+      "scenario": "近 24h 风控消费聚合",
+      "before": "所有待支付/已支付订单全额计入",
+      "after": "已超时的待支付单不再计入（额度自动释放）；NULL 待支付单与 PAID 仍计入",
+      "who": "风控单日额度",
+      "needsAck": true,
+      "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+      "line": 23
+    },
+    {
+      "id": "B-6",
+      "scenario": "超时关单入口（纯新增接口）",
+      "before": "无批量关单接口",
+      "after": "新增 close-expired：逐单 CAS 取消 + 回补库存 + 幂等退券 + 发 ORDER_EXPIRED",
+      "who": "运营 / 外部调度方",
+      "needsAck": false,
+      "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "line": 48
+    },
+    {
+      "id": "B-7",
+      "scenario": "商品/订单响应 JSON 与时间线",
+      "before": "无新字段；时间线无超时文案",
+      "after": "追加 safetyStock / expiresAt（纯增量）；时间线新增「订单超时关闭」",
+      "who": "旧客户端",
+      "needsAck": false,
+      "file": "order-service/src/main/java/com/company/orderhub/entity/Order.java",
+      "line": 27
+    }
+  ],
+  "implicitDecisions": [
+    {
+      "id": "ID-8",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 284,
+      "decision": "批量关单 catch(Exception) 吞掉单笔失败并记 error 日志，留待下一轮扫描重试",
+      "why": "保证单笔 DB/网络异常不会中断整批关单；由于 CAS 未提交即未回补库存，下轮重试安全幂等",
+      "alternatives": "遇到未知异常立即中止整批并向上抛出（会阻塞后续超时单释放库存，但告警更直接）",
+      "needsDecision": true,
+      "source": "ai/impl-summary.md"
+    },
+    {
+      "id": "ID-5",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 180,
+      "decision": "previewOrder 可售量按 stock==null→0 归一后再算 stock - safetyStock(null→0)",
+      "why": "保留原实现对空库存的防御，同时与扣减 SQL 口径一致",
+      "alternatives": "直接 (long) stock - safety——stock 为 NULL 时 NPE，破坏既有防御",
+      "needsDecision": false,
+      "source": "ai/impl-summary.md"
+    },
+    {
+      "id": "ID-6",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 256,
+      "decision": "支付失败分支用第二次 LocalDateTime.now() 与快照 expiresAt 比较，不复用入参 now",
+      "why": "严格按 Spec「取当前时刻」判定，毫秒级差异不影响语义",
+      "alternatives": "复用同一个 now——与契约文字不符",
+      "needsDecision": false,
+      "source": "ai/impl-summary.md"
+    },
+    {
+      "id": "ID-7",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 58,
+      "decision": "ExpiredOrderCloser 作为最后一个构造器字段注入",
+      "why": "末尾追加 1 参，既有参数位不平移，测试改动面最小",
+      "alternatives": "插在 gateway 之后——后续 3 个参数位整体平移，diff 更大",
+      "needsDecision": false,
+      "source": "ai/impl-summary.md"
+    },
+    {
+      "id": "ID-9",
+      "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
+      "line": 924,
+      "decision": "把 AC-13「无 @Transactional」静态核对写成反射断言单测",
+      "why": "让契约约束可回归，避免后续无意加注解而无人发现",
+      "alternatives": "仅靠评审肉眼核对——回归时易被破坏",
+      "needsDecision": false,
+      "source": "ai/impl-summary.md"
+    }
+  ],
+  "architectureGraph": {
+    "nodes": [
+      { "id": "n-ctrl-order", "label": "OrderController", "sub": "create/preview/pay/close-expired", "status": "modified", "groupId": "group-safety-stock", "step": 1, "col": 0, "row": 0 },
+      { "id": "n-ctrl-product", "label": "ProductController", "sub": "createProduct / adjustStock", "status": "reuse", "groupId": "group-product", "step": 1, "col": 0, "row": 1 },
+      { "id": "n-os", "label": "OrderService", "sub": "create/preview/pay/closeExpiredOrders", "status": "modified", "groupId": "group-safety-stock", "step": 1, "col": 1, "row": 0 },
+      { "id": "n-ps", "label": "ProductService", "sub": "createProduct / adjustStock", "status": "modified", "groupId": "group-product", "step": 1, "col": 1, "row": 1 },
+      { "id": "n-eoc", "label": "ExpiredOrderCloser", "sub": "closeOne 独立事务", "status": "new", "groupId": "group-batch-close", "step": 3, "col": 1, "row": 2 },
+      { "id": "n-pm", "label": "ProductMapper", "sub": "deductStockAboveSafety（新增）", "status": "new", "groupId": "group-safety-stock", "step": 2, "col": 2, "row": 0 },
+      { "id": "n-om", "label": "OrderMapper", "sub": "支付闸门/聚合/扫描/CAS 关单", "status": "modified", "groupId": "group-timeout", "step": 2, "col": 2, "row": 1 },
+      { "id": "n-prs", "label": "PricingRiskRpcGateway", "sub": "releaseCouponSafely（幂等退券）", "status": "reuse", "groupId": "group-batch-close", "step": 2, "col": 2, "row": 2 },
+      { "id": "n-mq", "label": "OrderEventProducer", "sub": "ORDER_EXPIRED", "status": "reuse", "groupId": "group-batch-close", "step": 4, "col": 3, "row": 2 },
+      { "id": "n-db", "label": "MySQL DDL", "sub": "safety_stock / expires_at / 索引", "status": "new", "groupId": "group-ddl", "step": 1, "col": 3, "row": 0 }
+    ],
+    "edges": [
+      { "from": "n-ctrl-order", "to": "n-os", "label": "orders/**" },
+      { "from": "n-ctrl-product", "to": "n-ps", "label": "products/**" },
+      { "from": "n-os", "to": "n-pm", "label": "deductStockAboveSafety" },
+      { "from": "n-os", "to": "n-om", "label": "pay / 聚合 / 扫描" },
+      { "from": "n-os", "to": "n-eoc", "label": "closeOne" },
+      { "from": "n-eoc", "to": "n-om", "label": "CAS 取消" },
+      { "from": "n-os", "to": "n-prs", "label": "releaseCouponSafely" },
+      { "from": "n-os", "to": "n-mq", "label": "ORDER_EXPIRED" },
+      { "from": "n-ps", "to": "n-pm", "label": "adjustStock → deductStock" },
+      { "from": "n-om", "to": "n-db", "label": "SQL 落点" }
+    ]
+  },
+  "groups": [
+    {
+      "id": "group-safety-stock",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "安全库存下单与预览链路",
+      "entryPoint": "下单：POST /api/v1/orders → createOrder ｜ 并列预览：POST /api/v1/orders/preview → previewOrder",
+      "risk": "high",
+      "description": "下单扣减与下单预览统一改按「库存 - 安全库存」判定可售量：下单走原子条件 SQL，预览在调用风控/算价前先预拦截。",
+      "flow": [
+        { "label": "下单入口改走安全库存扣减", "step": 1, "status": "modified", "relation": "call" },
+        { "label": "deductStockAboveSafety 原子 SQL", "step": 2, "status": "new", "relation": "call" },
+        { "label": "并列入口：下单预览预校验", "step": 3, "status": "modified", "relation": "sibling" }
+      ],
+      "steps": [
+        {
+          "title": "下单入口：扣减库存改走安全库存口径",
+          "relation": "call",
+          "narrative": "本方法负责完整下单编排（风控校验 → 算价核销券 → 扣库存 → 落库）。本次只将「扣库存」一步由普通扣减替换为 deductStockAboveSafety，让可售量校验下沉到数据库行锁中原子完成；若并发售罄返回 0，则沿用下方原有补偿逻辑自动退券并抛出库存不足。",
+          "refs": ["D-1", "AC-1", "AC-2"],
+          "hunks": [13],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 116,
+          "callLinks": [
+            {
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "line": 116,
+              "match": "deductStockAboveSafety",
+              "targetStep": 2,
+              "label": "调用步骤 2：deductStockAboveSafety 原子扣减 SQL"
+            }
+          ],
+          "context": []
+        },
+        {
+          "title": "原子扣减 SQL：保证扣后剩余不低于安全库存",
+          "relation": "call",
+          "narrative": "在 ProductMapper 新增专供下单的扣减方法与 XML SQL，执行 UPDATE 时在 WHERE 条件直接约束「stock - safety_stock >= quantity」。借助数据库行锁避免高并发先查后扣造成超卖，同时把原有的 deductStock 完整留给后台人工调库（运营仍可手动调低至安全库存以下）。",
+          "refs": ["D-1", "B-1"],
+          "hunks": [11, 24],
+          "file": "order-service/src/main/resources/mapper/ProductMapper.xml",
+          "line": 14,
+          "context": [
+            {
+              "label": "对照参考：既有 deductStock SQL 仍只校验 stock >= quantity（留给人工调库，本次未改）",
+              "file": "order-service/src/main/resources/mapper/ProductMapper.xml",
+              "startLine": 6,
+              "endLine": 12
+            }
+          ]
+        },
+        {
+          "title": "下单预览预校验：在调用风控与算价前按同一口径拦截",
+          "relation": "sibling",
+          "entryTag": "并列独立接口：POST /api/v1/orders/preview（与步骤 1~2 的下单落库无调用关系，放在同一组是因为它们共用「stock - safety_stock」可售库存口径）",
+          "narrative": "previewOrder 是只读试算接口，用来在用户提交订单前预估价格和校验资格（不扣库存、不核销券）。本次在调用下游风控/算价 RPC 之前，把库存拦截公式同步改成「stock - safetyStock」（空值按 0 兜底防 NPE），确保预览提示与真实下单的库存口径完全一致，避免预览通过却下单失败。",
+          "refs": ["AC-3", "AC-4", "ID-5"],
+          "hunks": [15],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 180,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "下单与预览", "defaultCollapsed": false },
+        "order-service/src/main/resources/mapper/ProductMapper.xml": { "role": "sql", "label": "扣减 SQL", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java": { "role": "mapper", "label": "Mapper 方法", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [11, 13, 15, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 39, 40, 41, 42, 43, 44, 47, 48, 49, 50]
+    },
+    {
+      "id": "group-timeout",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "待支付订单超时失效与支付闸门",
+      "entryPoint": "写入：createOrder ⋯▸ 支付校验：POST /api/v1/orders/{orderNo}/pay → payOrder",
+      "risk": "high",
+      "description": "创建订单时写入支付截止时间，用户支付时通过单条「待支付且未超时」条件更新做唯一闸门，杜绝临界点误付，同时附带本功能新增的订单字段与错误码。",
+      "flow": [
+        { "label": "下单时写入 expiresAt", "step": 1, "status": "modified", "relation": "call" },
+        { "label": "支付时未超时条件更新与 409 分流", "step": 2, "status": "modified", "relation": "lifecycle" },
+        { "label": "本功能新增字段 / 错误码 / 幂等补列", "step": 3, "status": "modified", "relation": "model" }
+      ],
+      "steps": [
+        {
+          "title": "下单落库时写入订单过期时间 expiresAt",
+          "relation": "call",
+          "narrative": "在 createOrder 装配订单对象时，按配置项 auto-cancel-minutes（默认 30 分钟）计算并写入 expiresAt 字段。数据库层允许该列为 NULL，这样上线前的历史老订单无需刷数回填，依然保持原状不会被误判过期。",
+          "refs": ["D-2", "B-3", "AC-5"],
+          "hunks": [14],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 149,
+          "context": []
+        },
+        {
+          "title": "支付唯一闸门：状态 + 未超时条件更新，失败精准分流 409",
+          "relation": "lifecycle",
+          "entryTag": "后续时机：用户发起支付 POST /api/v1/orders/{orderNo}/pay（与步骤 1 跨请求衔接，读取步骤 1 写入的 expiresAt）",
+          "narrative": "payOrder 负责校验订单归属并把订单置为已支付。为了避免「先查未过期、刚准备更新时已超时或被关单」的并发竞态，直接改用单条条件更新 SQL updateStatusToPaidIfNotExpired 作为唯一闸门（历史 expires_at 为 NULL 的老单同样放行）；当影响行数为 0 时，再根据快照的 expiresAt 精准区分抛出 409 ORDER_EXPIRED 或原来的状态错误。",
+          "refs": ["D-3", "B-4", "AC-6", "AC-9"],
+          "hunks": [16, 8],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 254,
+          "context": [
+            {
+              "label": "配套新增 SQL（位于 OrderMapper.xml）：支付未超时条件更新语句",
+              "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+              "startLine": 34,
+              "endLine": 40
+            }
+          ]
+        },
+        {
+          "title": "本功能新增字段与契约：Order.expiresAt、ORDER_EXPIRED 错误码与幂等查询补列",
+          "relation": "model",
+          "narrative": "本功能为了承载订单过期语义新增了 3 处模型/契约改动：① Order 实体新增 expiresAt 字段（供下单写入、支付校验与返回给前端展示）；② ErrorCode 新增 409 ORDER_EXPIRED 错误码（供支付超时分支抛出）；③ 幂等查询 SQL selectByUserAndIdempotencyKey 的显式列清单补齐 expires_at，避免重复请求幂等命中时返回的订单丢失过期时间。",
+          "refs": ["D-2", "D-3", "AC-20"],
+          "hunks": [4, 1, 21],
+          "file": "order-service/src/main/java/com/company/orderhub/entity/Order.java",
+          "line": 27,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "下单/支付逻辑", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java": { "role": "mapper", "label": "闸门方法声明", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/entity/Order.java": { "role": "entity", "label": "订单实体", "defaultCollapsed": false },
+        "order-common/src/main/java/com/company/common/api/ErrorCode.java": { "role": "contract", "label": "错误码", "defaultCollapsed": false },
+        "order-service/src/main/resources/mapper/OrderMapper.xml": { "role": "sql", "label": "幂等补列 SQL", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [1, 4, 8, 14, 16, 21, 51, 52, 53, 54, 55, 56, 64]
+    },
+    {
+      "id": "group-risk-agg",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "近 24 小时风控聚合口径",
+      "entryPoint": "createOrder / previewOrder → OrderService#recentValidAmount → OrderMapper#sumRecentValidOrderAmountCents",
+      "risk": "medium",
+      "description": "统计用户近 24 小时有效订单金额时，自动排除已经超时的待支付订单，避免过期未付单继续占满用户的单日风控额度。",
+      "flow": [
+        { "label": "应用层取同一时刻快照 (since, now)", "step": 1, "status": "modified", "relation": "call" },
+        { "label": "聚合 SQL 排除已超时待支付单", "step": 2, "status": "modified", "relation": "call" }
+      ],
+      "steps": [
+        {
+          "title": "应用层：一次取 now 并同步推导 24 小时窗口起点",
+          "relation": "call",
+          "narrative": "recentValidAmount 被下单与下单预览共同调用，用于汇总用户近 24 小时有效消费金额传给风控服务。本次将 Mapper 方法由 2 参扩展为 3 参 (userId, since, now)，由应用层一次获取 now 并推导 since，保证查询窗口与超时判定基准对齐且方便单元测试断言。",
+          "refs": ["D-4", "AC-10"],
+          "hunks": [19, 7],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 449,
+          "callLinks": [
+            {
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "line": 449,
+              "match": "sumRecentValidOrderAmountCents",
+              "targetStep": 2,
+              "label": "调用步骤 2：sumRecentValidOrderAmountCents 聚合 SQL"
+            }
+          ],
+          "context": []
+        },
+        {
+          "title": "SQL 落点：PAID 全额计入 + 仅未超时/NULL 的待支付单计入",
+          "relation": "call",
+          "narrative": "在聚合 SQL 中把原先的 status IN ('PAID','PENDING_PAYMENT') 细化为「已支付全额计入，待支付仅统计 expires_at 为空（历史老单）或尚未过期的订单」。这样订单一旦超时，即使定时关单还没扫到，用户的风控额度也会实时释放，且过滤下沉到数据库直接利用既有联合索引。",
+          "refs": ["D-4", "B-5"],
+          "hunks": [22],
+          "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+          "line": 23,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-service/src/main/resources/mapper/OrderMapper.xml": { "role": "sql", "label": "聚合 SQL", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "聚合窗口", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java": { "role": "mapper", "label": "Mapper 签名", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [6, 7, 19, 22, 35, 36, 37, 38, 45, 46]
+    },
+    {
+      "id": "group-batch-close",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "批量超时关单链路",
+      "entryPoint": "POST /api/v1/orders/close-expired?limit=50 → OrderService#closeExpiredOrders → ExpiredOrderCloser#closeOne",
+      "risk": "high",
+      "description": "提供幂等的批量超时关单触发入口：扫描过期候选订单后，逐笔在独立事务内 CAS 取消并回补库存，单笔事务提交后再退券与发 MQ 事件。",
+      "flow": [
+        { "label": "Controller 批量关单入口", "step": 1, "status": "modified", "relation": "call" },
+        { "label": "扫描候选 + 逐笔编排与异常隔离", "step": 2, "status": "modified", "relation": "call" },
+        { "label": "closeOne 独立事务 CAS + 回补库存", "step": 3, "status": "new", "relation": "call" },
+        { "label": "时间线展示 ORDER_EXPIRED 文案", "step": 4, "status": "modified", "relation": "lifecycle" }
+      ],
+      "steps": [
+        {
+          "title": "HTTP 入口：接收批量关单触发请求与 limit 参数",
+          "relation": "call",
+          "narrative": "在 OrderController 新增 POST /api/v1/orders/close-expired 接口，接收可选查询参数 limit（默认 50），直接委托给 OrderService#closeExpiredOrders 执行并返回本次实际关闭的订单笔数。按设计约定服务内不内置定时任务，仅暴露幂等触发入口给外部调度器或运营调用，后续由步骤 2 校验 limit 上限 200 防止扫表风暴。",
+          "refs": ["D-6", "AC-14"],
+          "hunks": [2],
+          "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+          "line": 48,
+          "callLinks": [
+            {
+              "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+              "line": 50,
+              "match": "closeExpiredOrders",
+              "targetStep": 2,
+              "label": "调用步骤 2：OrderService#closeExpiredOrders"
+            }
+          ],
+          "context": []
+        },
+        {
+          "title": "批量编排：扫描过期候选、逐笔隔离异常并提交后退券发事件",
+          "relation": "call",
+          "narrative": "OrderService#closeExpiredOrders 负责整批调度且刻意不加 @Transactional：先校验 limit 必须在 1..200 之间，再按过期时间正序扫描最多 limit 条已超时的待支付候选单；随后在循环中逐笔调用步骤 3 的 expiredOrderCloser.closeOne 做独立事务关单（单笔抛异常仅记录日志并跳过，不阻断整批），只有 closeOne 返回 true（事务已提交）后，才调用幂等退券并发布 ORDER_EXPIRED 事件。",
+          "refs": ["D-5", "AC-11", "AC-12", "ID-8"],
+          "hunks": [17, 9],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 272,
+          "callLinks": [
+            {
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "line": 281,
+              "match": "closeOne",
+              "targetStep": 3,
+              "label": "调用步骤 3：ExpiredOrderCloser#closeOne（单笔独立事务）"
+            },
+            {
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "line": 291,
+              "match": "\"ORDER_EXPIRED\"",
+              "targetStep": 4,
+              "label": "触发步骤 4：时间线 ORDER_EXPIRED 中文摘要"
+            }
+          ],
+          "context": []
+        },
+        {
+          "title": "单笔独立事务：CAS 关单命中才回补库存（含全部新增关单 SQL）",
+          "relation": "call",
+          "narrative": "新建独立 Spring Bean ExpiredOrderCloser，让 closeOne 的 @Transactional 代理真正按单笔生效（避免同类自调用导致事务失效）。方法内先执行带「待支付 + 已过期」条件的 CAS 关单 SQL cancelExpiredIfPending，只有影响行数 = 1（证明本轮真正抢到关单权、未被并发支付或重复关单）时才执行 restoreStock 回补库存并返回 true，从根源杜绝重复加库存。",
+          "refs": ["D-5", "AC-15", "AC-16"],
+          "hunks": [67, 10, 23],
+          "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java",
+          "line": 22,
+          "context": []
+        },
+        {
+          "title": "时间线文案：把 ORDER_EXPIRED 事件映射为「订单超时关闭」",
+          "relation": "lifecycle",
+          "entryTag": "异步展示链路：步骤 2 发出 ORDER_EXPIRED 事件落库后，用户查询订单时间线时经过本方法转成中文摘要",
+          "narrative": "OrderService#summarize 负责把订单事件日志中的英文事件类型翻译为面向用户的中文时间线文案。本次在 switch 中补齐 ORDER_EXPIRED →「订单超时关闭」分支，确保超时关闭后的订单在时间线页面展示清晰，未识别的事件类型仍原样兜底回显。",
+          "refs": ["B-7", "AC-17"],
+          "hunks": [18],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 424,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-service/src/main/java/com/company/orderhub/controller/OrderController.java": { "role": "core", "label": "入口路由", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "批量编排", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java": { "role": "core", "label": "逐单事务", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java": { "role": "mapper", "label": "关单 Mapper", "defaultCollapsed": false },
+        "order-service/src/main/resources/mapper/OrderMapper.xml": { "role": "sql", "label": "关单与支付 SQL", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/ExpiredOrderCloserTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [2, 9, 10, 12, 17, 18, 23, 67, 57, 58, 59, 60, 61, 62, 63, 68, 69, 70, 71, 72, 73]
+    },
+    {
+      "id": "group-product",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "商品创建与人工调库",
+      "entryPoint": "创建：POST /api/v1/products → createProduct ｜ 并列调库：PUT /api/v1/products/{sku}/stock → adjustStock",
+      "risk": "medium",
+      "description": "创建商品时支持配置安全库存（未传默认 0），同时附上本功能新增的入参 DTO 与商品实体字段；后台人工调库刻意保持原扣减口径不变。",
+      "flow": [
+        { "label": "createProduct 落库 safetyStock", "step": 1, "status": "modified", "relation": "call" },
+        { "label": "并列对照：人工调库保持原口径", "step": 2, "status": "reuse", "relation": "sibling" },
+        { "label": "本功能新增字段：入参 DTO 与商品实体", "step": 3, "status": "modified", "relation": "model" }
+      ],
+      "steps": [
+        {
+          "title": "创建商品：安全库存可选，未传默认落库 0",
+          "relation": "call",
+          "narrative": "ProductService#createProduct 负责校验 SKU 唯一性并新建上架商品。本次补充把入参中的 safetyStock 写入实体（前端或旧调用方不传时自动按 0 落库，保证完全向后兼容且不改动既有种子商品基线）。",
+          "refs": ["D-1", "AC-18"],
+          "hunks": [20],
+          "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+          "line": 62,
+          "context": []
+        },
+        {
+          "title": "后台人工调库：刻意保持原 deductStock，允许击穿安全库存",
+          "relation": "sibling",
+          "entryTag": "并列独立接口：PUT /api/v1/products/{sku}/stock（与创建商品无调用关系，此处展示未改动源码用于确认「人工调库不受安全库存限制」的设计约束）",
+          "narrative": "运营日常盘点或人工扣减库存时，业务上必须允许把总库存调整到低于安全库存阈值，因此 adjustStock 刻意没有改走安全库存 SQL，仍继续调用原有的普通 deductStock（仅要求 stock >= 扣减量）。",
+          "refs": ["B-2", "AC-19", "D-1"],
+          "hunks": [],
+          "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+          "line": 68,
+          "context": [
+            {
+              "label": "确认对照：ProductService#adjustStock 负向调库分支仍调用普通 deductStock",
+              "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+              "startLine": 68,
+              "endLine": 83
+            }
+          ]
+        },
+        {
+          "title": "本功能新增字段：CreateProductRequest 与 Product.safetyStock",
+          "relation": "model",
+          "narrative": "为了支持「商品安全库存」功能新增了 2 处字段定义：① CreateProductRequest 新增可选字段 safetyStock 并加 @Min(0) 防止传入负数；② Product 实体新增 safetyStock 字段，供创建商品落库以及下单/预览计算可售库存时读取（响应 JSON 为纯增量字段，旧客户端可安全忽略）。",
+          "refs": ["D-1", "B-7", "AC-18"],
+          "hunks": [3, 5],
+          "file": "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java",
+          "line": 22,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-service/src/main/java/com/company/orderhub/service/ProductService.java": { "role": "core", "label": "商品服务", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java": { "role": "dto", "label": "创建商品入参", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/entity/Product.java": { "role": "entity", "label": "商品实体", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/ProductServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [3, 5, 20, 74, 75, 76, 77, 78, 79, 80, 81]
+    },
+    {
+      "id": "group-ddl",
+      "kind": "foundation",
+      "flowType": "parallel",
+      "title": "数据库表结构与迁移脚本（DDL）",
+      "entryPoint": "上线前须先执行增量迁移脚本再发布应用（各功能实体/DTO 字段已归入对应业务主链路）",
+      "risk": "medium",
+      "description": "跨多条业务链路的数据库建表脚本与存量库增量迁移 SQL（t_product 安全库存列、t_order 过期时间列与扫描索引）。",
+      "flow": [
+        { "label": "建表脚本 init.sql（新库）", "step": 1, "status": "modified", "relation": "model" },
+        { "label": "存量库增量迁移脚本（先迁后发）", "step": 2, "status": "new", "relation": "model" }
+      ],
+      "steps": [
+        {
+          "title": "新库建表脚本：补充 safety_stock、expires_at 与复合索引",
+          "relation": "model",
+          "narrative": "同步更新 sql/init.sql，使新部署环境一步建齐所有列与索引：t_product 新增 safety_stock（非空默认 0，服务安全库存功能）；t_order 新增 expires_at（可空，服务订单超时功能）及联合索引 idx_order_status_expires（加速批量超时关单扫描）。既有测试种子数据保持不变。",
+          "refs": ["D-1", "D-2", "B-3"],
+          "hunks": [65, 66],
+          "file": "sql/init.sql",
+          "line": 70,
+          "context": []
+        },
+        {
+          "title": "存量库增量迁移脚本：上线前执行，历史数据无需回填",
+          "relation": "model",
+          "narrative": "新增独立迁移脚本 migration_20261206_safety_stock_order_expiry.sql 供生产/测试老库升级。由于 safety_stock 带默认值 0、expires_at 允许为 NULL，两张表的历史记录都无需刷数回填；上线顺序必须为「先执行本迁移 SQL → 再滚动发布应用」。",
+          "refs": ["D-1", "D-2"],
+          "hunks": [82],
+          "file": "sql/migration_20261206_safety_stock_order_expiry.sql",
+          "line": 1,
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "sql/init.sql": { "role": "ddl", "label": "建表脚本", "defaultCollapsed": false },
+        "sql/migration_20261206_safety_stock_order_expiry.sql": { "role": "ddl", "label": "增量迁移", "defaultCollapsed": false }
+      },
+      "hunks": [65, 66, 82]
+    }
+  ],
+  "impactAnalysis": [
+    {
+      "component": "t_product 与 t_order 存量表结构变更（需先迁移后发布）",
+      "changeType": "表结构变更",
+      "symbol": "idx_order_status_expires",
+      "file": "sql/migration_20261206_safety_stock_order_expiry.sql",
+      "line": 6,
+      "affectedCallers": "商品表与订单表所有读写 SQL（含线上历史商品与历史订单）",
+      "callerImpact": "新版本应用启动后，下单、支付、风控聚合与批量关单都会直接读写 safety_stock 和 expires_at 两列；若先发应用未迁库，上述核心接口会直接报 SQL 未知列错误。",
+      "actionRequired": "⚡ 上线必须动作：① 发布应用前先在目标库执行 sql/migration_20261206_safety_stock_order_expiry.sql（老数据带默认值/可空，无需刷数）；② 上线前用 /verify 在真实 MySQL 跑一遍迁移验证。",
+      "compatibility": "⚠️ 必须先迁库再发版；历史记录无需回填",
+      "regressionCheck": "Entity/Mapper/XML/init.sql/migration 五方列名静态核对一致，真实 MySQL 执行待 /verify",
+      "risk": "high"
+    },
+    {
+      "component": "OrderService#payOrder（老支付逻辑替换更新 SQL）",
+      "changeType": "老逻辑替换",
+      "symbol": "payOrder",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 254,
+      "affectedCallers": "订单支付接口 POST /api/v1/orders/{orderNo}/pay 的全部前端与上游调用方",
+      "callerImpact": "以前只要订单是待支付状态就能一直付成功；改动后，已超过 expires_at 的新订单发起支付会收到新的 409 错误码 ORDER_EXPIRED（历史 expires_at 为 NULL 的老单不受影响，仍可支付；取消/退款仍走原 SQL 不受影响）。",
+      "actionRequired": "📣 联调确认：确认前端/支付调用方已识别新错误码 409 ORDER_EXPIRED（提示「订单已超时，请重新下单」），避免展示生硬的通用报错。",
+      "compatibility": "⚠️ 行为变化：超时新单支付返回 409 ORDER_EXPIRED；历史 NULL 单仍可支付",
+      "regressionCheck": "OrderServiceTest AC-6/AC-7/AC-8/AC-9 共 5 例全绿",
+      "risk": "high"
+    },
+    {
+      "component": "OrderMapper#sumRecentValidOrderAmountCents（风控 24h 消费聚合方法）",
+      "changeType": "签名变更",
+      "symbol": "sumRecentValidOrderAmountCents",
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+      "line": 15,
+      "affectedCallers": "下单（createOrder）与下单预览（previewOrder）共用的 OrderService#recentValidAmount",
+      "callerImpact": "① 代码编译面：方法由 2 参改为 3 参（新增 now），同服务内唯一生产调用点与 4 处单测已同步改齐；② 业务行为面：用户有未支付且已超时的订单时，这部分金额不再占满近 24 小时风控额度，下单/预览更容易通过风控。",
+      "actionRequired": "✅ 无需你额外改代码（该 Mapper 仅在 order-service 内部调用，未对外暴露且已全部同步修改；只需确认业务上认可「超时待支付单自动释放风控额度」）。",
+      "compatibility": "⚠️ 内部方法签名由 2 参改 3 参，已全仓同步更新",
+      "regressionCheck": "OrderServiceTest AC-10 两例 + 下单/预览全量单测通过",
+      "risk": "high"
+    },
+    {
+      "component": "ProductMapper#restoreStock（既有库存回补 SQL 新增调用方）",
+      "changeType": "新增调用方",
+      "symbol": "restoreStock",
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+      "line": 13,
+      "affectedCallers": "原有手动取消订单（cancelOrder）+ 本次新增批量超时关单（ExpiredOrderCloser#closeOne）",
+      "callerImpact": "既有手动取消订单逻辑不受影响；但现在同一张待支付订单可能同时面临「用户手动取消/支付」与「定时任务触发批量超时关单」并发竞争，若并发控制有漏洞会导致库存多加。",
+      "actionRequired": "🔍 建议验证：上线前执行 /verify 跑一次端到端超时关单取证，确认重复触发 close-expired 时库存只回补一次。",
+      "compatibility": "✅ SQL 未改动，新增调用方严格在 CAS 关单命中后执行",
+      "regressionCheck": "ExpiredOrderCloserTest AC-15/AC-16 全绿",
+      "risk": "medium"
+    },
+    {
+      "component": "OrderService 构造器依赖扩展（7 参 → 8 参）",
+      "changeType": "签名变更",
+      "symbol": "ExpiredOrderCloser",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 58,
+      "affectedCallers": "Spring 容器自动注入 + OrderServiceTest 手工 new OrderService(...) 处",
+      "callerImpact": "构造器末尾新增第 8 个参数 ExpiredOrderCloser；Spring 运行期自动装配无感知，仅手工 new 对象的测试代码会因参数数量变化编译报错（本仓既有测试已全部同步补齐）。",
+      "actionRequired": "✅ 无需你额外操作（若其他未合并分支里也手工 new 了 OrderService，合并代码时顺手补上第 8 个参数即可）。",
+      "compatibility": "✅ 追加在末位，Spring 注入无影响，本仓测试已同步更新",
+      "regressionCheck": "OrderServiceTest 全部 38 例编译与运行通过",
+      "risk": "medium"
+    },
+    {
+      "component": "ProductMapper#deductStock（既有普通扣库存 SQL 语义确认不变）",
+      "changeType": "语义确认",
+      "symbol": "deductStock",
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+      "line": 9,
+      "affectedCallers": "后台人工调库 ProductService#adjustStock（下单已切走，不再调此方法）",
+      "callerImpact": "后台人工调库接口完全不受本次安全库存改造影响，运营依然可以把库存手动调减到低于安全库存。",
+      "actionRequired": "✅ 无需你额外操作（仅确认符合运营调库预期）。",
+      "compatibility": "✅ 语义保持不变：允许调低至安全库存以下",
+      "regressionCheck": "ProductServiceTest#adjustStock_whenNegativeDelta_deductsViaPlainDeductStockNotSafetyAware",
+      "risk": "low"
+    },
+    {
+      "component": "OrderMapper#selectByUserAndIdempotencyKey（幂等查单补返回列）",
+      "changeType": "字段增量",
+      "symbol": "selectByUserAndIdempotencyKey",
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+      "line": 12,
+      "affectedCallers": "下单幂等重试命中分支 OrderService#createOrder",
+      "callerImpact": "客户端携带相同 Idempotency-Key 重试下单时，返回的既有订单 JSON 会多出 expiresAt 字段，避免丢失过期时间。",
+      "actionRequired": "✅ 无需你额外操作（纯增量返回字段，旧客户端可忽略）。",
+      "compatibility": "✅ 纯增量补查 expires_at 列",
+      "regressionCheck": "OrderServiceTest 幂等相关既有用例全绿",
+      "risk": "low"
+    },
+    {
+      "component": "OrderService#summarize（时间线事件中文摘要映射）",
+      "changeType": "分支增量",
+      "symbol": "summarize",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 415,
+      "affectedCallers": "订单时间线查询接口 GET /api/v1/orders/{orderNo}/timeline",
+      "callerImpact": "历史 4 种事件与未知事件的文案完全不变，仅对新增的 ORDER_EXPIRED 事件展示为「订单超时关闭」。",
+      "actionRequired": "✅ 无需你额外操作。",
+      "compatibility": "✅ 仅新增 ORDER_EXPIRED switch 分支",
+      "regressionCheck": "OrderServiceTest#getOrderTimeline_whenOrderExpiredEvent_presentsChineseSummary",
+      "risk": "low"
+    }
+  ],
+  "failureModes": [
+    {
+      "scenario": "支付与关单在临界点并发（同一订单）",
+      "expected": "支付与关单两条 SQL 均已改为同时带 status + expires_at 条件的原子更新，数据库行锁确保只有一方影响行数 = 1；失败方返回 409 或跳过且不发事件。",
+      "gap": "",
+      "evidence": "OrderService.java:254 + OrderServiceTest#payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate",
+      "tests": [
+        "OrderServiceTest#payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate",
+        "OrderServiceTest#payOrder_whenOrderAlreadyExpired_throwsOrderExpiredWithoutPublishing"
+      ],
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 254,
+      "status": "✅ 已验证（单测语义，真实并发待 /verify）"
+    },
+    {
+      "scenario": "同一订单被重复关单导致重复回补库存",
+      "expected": "closeOne 中已先执行 cancelExpiredIfPending 条件更新，重复触发时影响行数为 0，代码直接返回 false 且不会调用 restoreStock。",
+      "gap": "",
+      "evidence": "ExpiredOrderCloser.java:24 + ExpiredOrderCloserTest#closeOne_whenCasMisses_returnsFalseWithoutRestoringStock",
+      "tests": [
+        "ExpiredOrderCloserTest#closeOne_whenCasMisses_returnsFalseWithoutRestoringStock",
+        "ExpiredOrderCloserTest#closeOne_whenCasHits_restoresStockAndReturnsTrue"
+      ],
+      "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java",
+      "line": 24,
+      "status": "✅ 已验证"
+    },
+    {
+      "scenario": "历史 expires_at IS NULL 的待支付单",
+      "expected": "扫描关单 SQL 已加 expires_at IS NOT NULL 过滤不会误关历史老单；支付与风控聚合 SQL 均已显式兼容 expires_at IS NULL，老单可正常支付并计入风控。",
+      "gap": "",
+      "evidence": "OrderServiceTest#payOrder_whenExpiresAtNull_marksPaidAndPublishesOrderPaid",
+      "tests": [
+        "OrderServiceTest#payOrder_whenExpiresAtNull_marksPaidAndPublishesOrderPaid"
+      ],
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 257,
+      "status": "✅ 已验证（单测；真实库待 /verify）"
+    },
+    {
+      "scenario": "单笔关单流程抛异常（DB/连接异常）",
+      "expected": "批量循环中已对每笔 closeOne 加 try/catch，异常时仅记 error 日志并继续处理下一笔；因事务回滚未回补库存，该单安全留待下一轮扫描重试。",
+      "gap": "",
+      "evidence": "OrderServiceTest#closeExpiredOrders_whenOneCloseThrows_continuesWithNextOrder",
+      "tests": [
+        "OrderServiceTest#closeExpiredOrders_whenOneCloseThrows_continuesWithNextOrder"
+      ],
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 284,
+      "status": "✅ 已验证"
+    },
+    {
+      "scenario": "closeOne 事务在 Spring 代理下的真实提交/回滚时序",
+      "expected": "已将 closeOne 拆到独立 Spring Bean ExpiredOrderCloser 并标 @Transactional，外层 closeExpiredOrders 不带事务，确保单笔提交后才执行退券与发事件。",
+      "gap": "",
+      "evidence": "OrderServiceTest#closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne（仅调用序，真实代理事务待 /verify）",
+      "tests": [
+        "OrderServiceTest#closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne"
+      ],
+      "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java",
+      "line": 22,
+      "status": "❓ 未验证（需 /verify 端到端取证）"
+    },
+    {
+      "scenario": "退券 RPC / MQ 慢响应或不可用",
+      "expected": "已将退券与发事件放在单笔事务提交之后，且 releaseCouponSafely 内部兜底捕获异常仅记日志，不会影响关单与库存回补结果。",
+      "gap": "退券 Feign 客户端尚未配置显式 connect/read 超时（默认 60s），极端慢响应下 limit=200 可能长时间占满请求线程（对应待拍板建议 FD-1）。",
+      "evidence": "OrderService.java:290（逐笔同步调用，未见显式超时配置）",
+      "tests": [],
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 290,
+      "status": "❓ 未验证（待 /verify，缺口见 FD-1）"
+    },
+    {
+      "scenario": "存量库执行 DDL/迁移脚本",
+      "expected": "已编写增量迁移 SQL（列带默认值或可空，无需回填历史数据）并与实体、Mapper、init.sql 五方字段一致。",
+      "gap": "",
+      "evidence": "sql/migration_20261206_safety_stock_order_expiry.sql:6（仅静态五方一致性核对，未连真实 MySQL 跑过）",
+      "tests": [],
+      "file": "sql/migration_20261206_safety_stock_order_expiry.sql",
+      "line": 6,
+      "status": "❓ 未验证（需 /verify 连真实 MySQL）"
+    }
+  ],
+  "findings": [
+    {
+      "id": "FC-2",
+      "severity": "P2",
+      "ruleRef": "RULE-SEC-01（按 design D-6 例外）",
+      "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "line": 48,
+      "title": "close-expired 挂在用户态前缀，任意登录用户可触发全站批量关单",
+      "reason": "该接口沿用 /api/v1/orders/** 拦截器，只校验登录态不校验角色，而它的写作用域是全站超时订单（而非当前用户）；设计 D-6 接受了 demo 阶段语义，但生产化存在越权面。",
+      "suggestion": "如保留当前 demo 方案请明确备案为内网接口；如需加固，迁至内部路径或补充管理员角色/调用方白名单校验。",
+      "needsDecision": true,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    },
+    {
+      "id": "FD-1",
+      "severity": "P2",
+      "ruleRef": "PITFALL-CONC-05（弱依赖超时隔离）",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 290,
+      "title": "批量关单逐笔同步退券无显式超时配置",
+      "reason": "releaseCouponSafely 为 Feign 弱依赖（默认读超时 60s），当单批 limit=200 且下游抖动时，可能长时间占满请求线程。",
+      "suggestion": "为该 Feign 客户端配置显式短 connect/read 超时（如 1s/3s）并保留降级日志。",
+      "needsDecision": true,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    },
+    {
+      "id": "FD-2",
+      "severity": "P2",
+      "ruleRef": "PITFALL-TX-02（事务传播边界）",
+      "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java",
+      "line": 22,
+      "title": "closeOne 使用默认 REQUIRED，逐单隔离隐式依赖调用方无事务",
+      "reason": "目前靠 closeExpiredOrders 不加 @Transactional 保证逐笔提交；若未来有人在事务方法内复用 closeOne，将退化为同一事务并破坏单笔失败隔离。",
+      "suggestion": "显式改为 @Transactional(propagation = REQUIRES_NEW, rollbackFor = Exception.class) 从根源锁定独立事务语义。",
+      "needsDecision": true,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    },
+    {
+      "id": "FD-4",
+      "severity": "P2",
+      "ruleRef": "PITFALL-SEC-02（配置下界防呆）",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 149,
+      "title": "auto-cancel-minutes 配置为 0 或负数时缺少校验与告警",
+      "reason": "若线上配置误填 <= 0，所有新订单创建瞬间即过期，表现为「刚下单就无法支付」且无明显告警日志。",
+      "suggestion": "在配置属性绑定处加 @Positive 或启动校验，非法配置直接 fail-fast 或告警兜底。",
+      "needsDecision": true,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    },
+    {
+      "id": "FC-1",
+      "severity": "P2",
+      "ruleRef": "文档注释一致性",
+      "file": "sql/init.sql",
+      "line": 85,
+      "title": "t_order_event_log.event_type 列注释未同步新增事件类型",
+      "reason": "建表注释仍只列了 3 种旧事件，未补充 ORDER_REFUNDED / ORDER_EXPIRED（纯注释，不影响运行）。",
+      "suggestion": "顺手把该列注释补齐为 5 种事件类型即可。",
+      "needsDecision": false,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    },
+    {
+      "id": "FC-3",
+      "severity": "P2",
+      "ruleRef": "单测断言小优化",
+      "file": "order-service/src/test/java/com/company/orderhub/service/ProductServiceTest.java",
+      "line": 70,
+      "title": "AC-19 中 result.getStock() 断言因 mock 复用而恒真",
+      "reason": "核心语义已由 verify(deductStock) + never(deductStockAboveSafety) 充分覆盖，多写的一句 getStock() 断言因返回同一 stub 对象而恒真。",
+      "suggestion": "删除该恒真断言或改用两次连续 stub 返回值即可。",
+      "needsDecision": false,
+      "fixedInLoop": false,
+      "fixedInRound": 1,
+      "fixNote": ""
+    }
+  ],
+  "acMatrix": [
+    { "id": "AC-1", "decisionRef": "D-1", "summary": "下单走 deductStockAboveSafety 且不调用 deductStock", "impl": "OrderService#createOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 116, "test": "OrderServiceTest#createOrder_happyPath_persistsAndPublishesEvent", "status": "✅" },
+    { "id": "AC-2", "decisionRef": "D-1", "summary": "扣减未命中按同一 orderNo 退券且不落库", "impl": "OrderService#createOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 131, "test": "OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows", "status": "✅" },
+    { "id": "AC-3", "decisionRef": "D-1", "summary": "预览 stock=5/safety=3 时 quantity=3 被拦截且无 RPC/写操作", "impl": "OrderService#previewOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 180, "test": "OrderServiceTest#previewOrder_whenAvailableStockBelowQuantity_throwsInsufficientStockWithoutRpc", "status": "✅" },
+    { "id": "AC-4", "decisionRef": "D-1", "summary": "预览可售量边界放行，safetyStock 为空按 0 计", "impl": "OrderService#previewOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 181, "test": "OrderServiceTest#previewOrder_whenQuantityEqualsAvailableStock_entersRpcOrchestration", "status": "✅" },
+    { "id": "AC-5", "decisionRef": "D-2", "summary": "创建订单写入 autoCancelMinutes 之后的过期时间", "impl": "OrderService#createOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 149, "test": "OrderServiceTest#createOrder_setsExpiresAtFromAutoCancelMinutesRule", "status": "✅" },
+    { "id": "AC-6", "decisionRef": "D-3", "summary": "已超时订单支付抛 ORDER_EXPIRED 且无事件", "impl": "OrderService#payOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 257, "test": "OrderServiceTest#payOrder_whenOrderAlreadyExpired_throwsOrderExpiredWithoutPublishing", "status": "✅" },
+    { "id": "AC-7", "decisionRef": "D-3", "summary": "未超时/NULL 过期时间订单可支付并发布 ORDER_PAID", "impl": "OrderService#payOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 254, "test": "OrderServiceTest#payOrder_whenNotExpired_marksPaidAndPublishesOrderPaid", "status": "✅" },
+    { "id": "AC-8", "decisionRef": "D-3", "summary": "非待支付状态支付抛 INVALID_ORDER_STATUS", "impl": "OrderService#payOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 260, "test": "OrderServiceTest#payOrder_whenStatusNotPendingPayment_throwsInvalidOrderStatus", "status": "✅" },
+    { "id": "AC-9", "decisionRef": "D-3", "summary": "支付成功闸门唯一为未超时条件更新", "impl": "OrderService#payOrder", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 254, "test": "OrderServiceTest#payOrder_whenSucceeds_usesOnlyNotExpiredConditionalUpdateAsGate", "status": "✅" },
+    { "id": "AC-10", "decisionRef": "D-4", "summary": "近 24h 聚合按 (userId, since, now) 三分量调用并下传风控", "impl": "OrderService#recentValidAmount", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 449, "test": "OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing", "status": "✅" },
+    { "id": "AC-11", "decisionRef": "D-5, D-6", "summary": "批量关单按 CAS 结果逐笔计数并只补偿成功项", "impl": "OrderService#closeExpiredOrders", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 279, "test": "OrderServiceTest#closeExpiredOrders_whenCloseOneReturnsTrueThenFalse_countsOnlyClosedOrders", "status": "✅" },
+    { "id": "AC-12", "decisionRef": "D-5", "summary": "单笔关单异常被隔离，整批继续", "impl": "OrderService#closeExpiredOrders", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 284, "test": "OrderServiceTest#closeExpiredOrders_whenOneCloseThrows_continuesWithNextOrder", "status": "✅" },
+    { "id": "AC-13", "decisionRef": "D-5", "summary": "退券与发事件在 closeOne 之后，方法无 @Transactional", "impl": "OrderService#closeExpiredOrders", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 290, "test": "OrderServiceTest#closeExpiredOrders_releasesCouponAndPublishesAfterCloseOne", "status": "✅" },
+    { "id": "AC-14", "decisionRef": "D-6", "summary": "limit 越界抛 PARAM_INVALID 且不扫描", "impl": "OrderService#closeExpiredOrders", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 273, "test": "OrderServiceTest#closeExpiredOrders_whenLimitOutOfRange_throwsParamInvalidWithoutScanning", "status": "✅" },
+    { "id": "AC-15", "decisionRef": "D-5", "summary": "CAS 未命中不回补库存并返回 false", "impl": "ExpiredOrderCloser#closeOne", "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java", "line": 25, "test": "ExpiredOrderCloserTest#closeOne_whenCasMisses_returnsFalseWithoutRestoringStock", "status": "✅" },
+    { "id": "AC-16", "decisionRef": "D-5", "summary": "CAS 命中按订单数量回补库存并返回 true", "impl": "ExpiredOrderCloser#closeOne", "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java", "line": 28, "test": "ExpiredOrderCloserTest#closeOne_whenCasHits_restoresStockAndReturnsTrue", "status": "✅" },
+    { "id": "AC-17", "decisionRef": "B-6, B-7", "summary": "ORDER_EXPIRED 时间线条目摘要为「订单超时关闭」", "impl": "OrderService#summarize", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 424, "test": "OrderServiceTest#getOrderTimeline_whenOrderExpiredEvent_presentsChineseSummary", "status": "✅" },
+    { "id": "AC-18", "decisionRef": "D-1", "summary": "创建商品 safetyStock 为空落 0、传 5 落 5 且状态 ON_SALE", "impl": "ProductService#createProduct", "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java", "line": 62, "test": "ProductServiceTest#createProduct_whenSafetyStockOmitted_persistsZeroAndOnSale", "status": "✅" },
+    { "id": "AC-19", "decisionRef": "D-1", "summary": "人工调库走 deductStock 且不受安全库存限制", "impl": "ProductService#adjustStock", "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java", "line": 77, "test": "ProductServiceTest#adjustStock_whenNegativeDelta_deductsViaPlainDeductStockNotSafetyAware", "status": "✅" },
+    { "id": "AC-20", "decisionRef": "D-3", "summary": "幂等查询显式列清单包含 expires_at", "impl": "OrderMapper.xml#selectByUserAndIdempotencyKey", "file": "order-service/src/main/resources/mapper/OrderMapper.xml", "line": 9, "test": "", "status": "🔒 静态核对（Spec 明示，已实读列清单）" }
+  ],
+  "ruleSources": ["CONSTITUTION.md", "AGENTS.md", "RULE.md"],
+  "ruleLedger": [
+    {
+      "id": "CONSTITUTION-RESULT",
+      "summary": "对外接口统一返回 Result / 业务失败抛 BizException",
+      "source": "CONSTITUTION.md",
+      "severity": "P1",
+      "status": "✅ 合规",
+      "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "line": 50,
+      "evidence": "closeExpiredOrders 返回 Result<Integer>，limit 越界抛 BizException(PARAM_INVALID)"
+    },
+    {
+      "id": "CONSTITUTION-TIME",
+      "summary": "时间字段统一 LocalDateTime，金额统一 Long 分",
+      "source": "CONSTITUTION.md",
+      "severity": "P1",
+      "status": "✅ 合规",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 449,
+      "evidence": "now/since 均为 LocalDateTime；金额沿用 Long cents，无 Date/Calendar 混用"
+    },
+    {
+      "id": "RULE-TX-01",
+      "summary": "写事务必须 rollbackFor=Exception.class 且 MQ 仅 afterCommit 发布",
+      "source": "RULE.md",
+      "severity": "P1",
+      "status": "✅ 合规",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 60,
+      "evidence": "createOrder/payOrder/cancelOrder/refundOrder 与 closeOne 均标注 rollbackFor；事件统一走 publishAfterCommit"
+    },
+    {
+      "id": "RULE-JSON-01",
+      "summary": "JSON 序列化统一使用 Jackson ObjectMapper，禁用 Fastjson",
+      "source": "RULE.md",
+      "severity": "P1",
+      "status": "✅ 合规",
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "line": 352,
+      "evidence": "退款审计仍用注入的 ObjectMapper；本次未新增任何 JSON 依赖"
+    },
+    {
+      "id": "RULE-SEC-01",
+      "summary": "用户态接口必须用 UserContext + getOrder 做归属校验",
+      "source": "RULE.md",
+      "severity": "P1",
+      "status": "⚠️ 例外（D-6 已拍板）",
+      "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
+      "line": 48,
+      "evidence": "创建/预览/查询/支付/取消/退款/事件/时间线全部合规；close-expired 为全站写入口，按 D-6 例外，见 FC-2"
+    },
+    {
+      "id": "SLOP-01..06",
+      "summary": "无多余抽象、无重复造轮子、无新增依赖、贴合原仓风格",
+      "source": "代码精简度检查",
+      "severity": "P2",
+      "status": "✅ 全部通过",
+      "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java",
+      "line": 14,
+      "evidence": "新增仅 1 个 @Service 小类（为事务代理必需）；无策略/工厂/多余封装；pom 未变更"
+    },
+    {
+      "id": "SPEC-SQL-01",
+      "summary": "新增 SQL 一律 #{} 绑定、禁止 ${}",
+      "source": "ai/spec.md §2 不变量 9",
+      "severity": "P1",
+      "status": "✅ 合规",
+      "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+      "line": 51,
+      "evidence": "新增 4 段 SQL 全部 #{} 绑定；红线预扫 0 命中"
+    },
+    {
+      "id": "SPEC-DDL-CONSISTENCY",
+      "summary": "Entity/Mapper/XML/init.sql/migration 五处字段一致",
+      "source": "ai/spec.md §2 不变量 10",
+      "severity": "P1",
+      "status": "✅ 静态合规（未实跑 DDL）",
+      "file": "sql/init.sql",
+      "line": 70,
+      "evidence": "safety_stock/expires_at 五处命名一致；真实 ALTER TABLE 待 /verify"
+    }
+  ],
+  "focusPoints": []
+}

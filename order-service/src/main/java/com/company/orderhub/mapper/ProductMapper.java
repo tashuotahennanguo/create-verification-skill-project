@@ -8,5 +8,7 @@ public interface ProductMapper extends BaseMapper<Product> {
 
     int deductStock(@Param("sku") String sku, @Param("quantity") int quantity);
 
+    int deductStockAboveSafety(@Param("sku") String sku, @Param("quantity") int quantity);
+
     int restoreStock(@Param("sku") String sku, @Param("quantity") int quantity);
 }

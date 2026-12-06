@@ -79,6 +79,6 @@ permission:
 - 审计阶段最终确认（或双视角合并后）的 `VERDICT`、未决 findings、前序已修复 findings（标 `fixedInLoop: true, fixedInRound: <k>`）与团队规范合规台账。
 
 ### 返回格式（`MODE: NARRATE`）
-- **仅输出一份严格符合 v3 schema 的完整 `review-data.json` 代码块**（含 `decisions`、`behaviorChanges`、`implicitDecisions`、`architectureGraph`、带步骤旁白与未改动上下文引用的 `groups[].steps`、带 `symbol` 供脚本 `git grep` 的 `impactAnalysis` 与 `failureModes`）。
-- **分组与阅读顺序强制约束**：`groups[]` 必须按**端到端业务场景**分组（核心主链路排最前，共享 DTO/Entity/配置/DDL 统一归入最后的 `foundation` 底座组，严禁按微服务模块切碎调用链）；每组填写 `entryPoint` 与 `flowType`（业务链 `sequence`，底座 `parallel`），组内 `steps[]` 严格按**自顶向下调用顺序（入口 → 编排 → 下游/领域 → SQL → 补偿）**编排。
+- **仅输出一份严格符合 v3 schema 的完整 `review-data.json` 代码块**（面向人类评审者用通俗中文撰写 `summary`/`loopHistory`，屏蔽 Agent 内部流水线术语；合并重复发现并按 `needsDecision` 过滤次要噪音；`impactAnalysis` 仅列真实触及的存量老代码/老表；`failureModes` 明确区分已实现防御 `expected` 与尚未覆盖缺口 `gap`）。
+- **分组与导读强制约束**：`groups[]` 按**端到端业务场景**分组，归属明确的实体/DTO/错误码直接归入对应业务功能组（`relation: "model"`），仅跨多功能的 DDL 迁移脚本/全局配置留到最后的 `foundation` 组；组内 `steps[]` 精准标注 `relation`（`call` / `lifecycle` / `sibling` / `model`）与 `callLinks`，旁白用 2~3 句讲清方法职责与设计原因，`context[]` 仅在需对照其他未改动方法时填写。
 - **严禁**手抄大段代码 Diff 原文，**严禁**手写 `cr-brief.md` 或 HTML（两者均由 `reviewdeck_local.py render` 确定性生成）。

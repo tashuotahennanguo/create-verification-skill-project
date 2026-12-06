@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS `t_product` (
   `name` VARCHAR(128) NOT NULL COMMENT '商品名称',
   `price_cents` BIGINT NOT NULL COMMENT '单价（分）',
   `stock` INT NOT NULL DEFAULT 0 COMMENT '可用库存',
+  `safety_stock` INT NOT NULL DEFAULT 0 COMMENT '安全库存（下单可售量 = stock - safety_stock）',
   `status` VARCHAR(32) NOT NULL DEFAULT 'ON_SALE' COMMENT '状态: ON_SALE, OFF_SALE',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -66,13 +67,15 @@ CREATE TABLE IF NOT EXISTS `t_order` (
   `total_amount_cents` BIGINT NOT NULL COMMENT '实付总金额（分）',
   `coupon_code` VARCHAR(64) DEFAULT NULL COMMENT '使用的优惠券编码',
   `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING_PAYMENT' COMMENT '状态: PENDING_PAYMENT, PAID, CANCELLED',
+  `expires_at` DATETIME DEFAULT NULL COMMENT '待支付超时时间，NULL 表示永久有效（历史订单兼容）',
   `remark` VARCHAR(255) DEFAULT NULL COMMENT '备注',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_order_no` (`order_no`),
   UNIQUE KEY `uk_user_idempotency` (`user_id`, `idempotency_key`),
-  KEY `idx_order_user_status` (`user_id`, `status`, `created_at`)
+  KEY `idx_order_user_status` (`user_id`, `status`, `created_at`),
+  KEY `idx_order_status_expires` (`status`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';
 
 CREATE TABLE IF NOT EXISTS `t_order_event_log` (

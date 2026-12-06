@@ -6,7 +6,7 @@
     <select id="selectByUserAndIdempotencyKey" resultType="com.company.orderhub.entity.Order">
         SELECT id, order_no, idempotency_key, user_id, sku, product_name,
                quantity, unit_price_cents, original_amount_cents, discount_amount_cents,
-               total_amount_cents, coupon_code, status, remark, created_at, updated_at
+               total_amount_cents, coupon_code, status, expires_at, remark, created_at, updated_at
         FROM t_order
         WHERE user_id = #{userId}
           AND idempotency_key = #{idempotencyKey}
@@ -17,8 +17,11 @@
         SELECT COALESCE(SUM(total_amount_cents), 0)
         FROM t_order
         WHERE user_id = #{userId}
-          AND status IN ('PENDING_PAYMENT', 'PAID')
           AND created_at &gt;= #{since}
+          AND (
+            status = 'PAID'
+            OR (status = 'PENDING_PAYMENT' AND (expires_at IS NULL OR expires_at &gt; #{now}))
+          )
     </select>
 
     <update id="updateStatusIfMatch">
@@ -26,6 +29,35 @@
         SET status = #{targetStatus}
         WHERE order_no = #{orderNo}
           AND status = #{expectedStatus}
+    </update>
+
+    <update id="updateStatusToPaidIfNotExpired">
+        UPDATE t_order
+        SET status = 'PAID'
+        WHERE order_no = #{orderNo}
+          AND status = 'PENDING_PAYMENT'
+          AND (expires_at IS NULL OR expires_at &gt; #{now})
+    </update>
+
+    <select id="selectExpiredPendingOrders" resultType="com.company.orderhub.entity.Order">
+        SELECT id, order_no, idempotency_key, user_id, sku, product_name,
+               quantity, unit_price_cents, original_amount_cents, discount_amount_cents,
+               total_amount_cents, coupon_code, status, expires_at, remark, created_at, updated_at
+        FROM t_order
+        WHERE status = 'PENDING_PAYMENT'
+          AND expires_at IS NOT NULL
+          AND expires_at &lt;= #{now}
+        ORDER BY expires_at ASC, id ASC
+        LIMIT #{limit}
+    </select>
+
+    <update id="cancelExpiredIfPending">
+        UPDATE t_order
+        SET status = 'CANCELLED'
+        WHERE order_no = #{orderNo}
+          AND status = 'PENDING_PAYMENT'
+          AND expires_at IS NOT NULL
+          AND expires_at &lt;= #{now}
     </update>
 
 </mapper>

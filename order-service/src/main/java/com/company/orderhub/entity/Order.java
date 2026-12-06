@@ -24,6 +24,7 @@ public class Order {
     private Long totalAmountCents;
     private String couponCode;
     private String status;
+    private LocalDateTime expiresAt;
     private String remark;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
