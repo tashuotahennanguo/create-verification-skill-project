@@ -1,0 +1,89 @@
+# Diff Hunk Index v3 (create-verification-skill-project @ master base=d5d977f head=d5d977f)
+# Files: 18 | Hunks: 68 | +926 / -49 | MethodSplit: True
+
+FILE [MODIFIED] order-common/src/main/java/com/company/common/rpc/PricingCalculateRequest.java (+4/-0)
+  HUNK #1: L25-L32 (+4/-0) | PricingCalculateRequest (fields)
+FILE [MODIFIED] order-common/src/main/java/com/company/common/rpc/PricingCalculateResponse.java (+2/-0)
+  HUNK #2: L14-L19 (+2/-0) | PricingCalculateResponse (fields)
+FILE [MODIFIED] order-common/src/main/java/com/company/common/rpc/RiskCheckRequest.java (+3/-0)
+  HUNK #3: L23-L29 (+3/-0) | RiskCheckRequest (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/controller/OrderController.java (+6/-0)
+  HUNK #4: L3-L9 (+1/-0) | OrderController (imports) [boilerplate]
+  HUNK #5: L40-L50 (+5/-0) | OrderController#previewOrder
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java (+5/-0)
+  HUNK #6: L4-L19 (+5/-0) | OrderMapper#sumRecentValidOrderAmountCents
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/OrderService.java (+90/-12)
+  HUNK #7: L12-L18 (+1/-0) | OrderService (imports) [boilerplate]
+  HUNK #8: L84-L92 (+3/-0) | OrderService#createOrder
+  HUNK #9: L94-L137 (+28/-12) | OrderService#createOrder
+  HUNK #10: L158-L216 (+53/-0) | OrderService#previewOrder
+  HUNK #11: L403-L413 (+5/-0) | OrderService#recentValidAmount
+FILE [MODIFIED] order-service/src/main/resources/mapper/OrderMapper.xml (+8/-0)
+  HUNK #12: L13-L26 (+8/-0)
+FILE [MODIFIED] order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java (+310/-2)
+  HUNK #13: L2-L16 (+3/-0) | OrderServiceTest (imports) [boilerplate]
+  HUNK #14: L126-L132 (+1/-1) | OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows
+  HUNK #15: L156-L167 (+9/-1) | OrderServiceTest#createOrder_whenInsufficientStock_compensatesCouponWithRealOrderNoAndThrows
+  HUNK #16: L168-L193 (+26/-0) | OrderServiceTest#createOrder_whenPricingRpcFails_compensatesCouponWithRealOrderNoAndRethrows
+  HUNK #17: L194-L223 (+30/-0) | OrderServiceTest#createOrder_whenDeductStockThrows_compensatesCouponWithRealOrderNoAndRethrows
+  HUNK #18: L224-L243 (+20/-0) | OrderServiceTest#createOrder_whenCouponInvalid_rejectsWithoutCompensationRpc
+  HUNK #19: L244-L296 (+51/-0) | OrderServiceTest#createOrder_passesRecent24hAggregateAndRealOrderNoToRiskAndPricing
+  HUNK #20: L515-L556 (+39/-0) | OrderServiceTest#previewOrder_whenEverythingPasses_returnsAmountsAndConclusionsWithoutSideEffects
+  HUNK #21: L557-L588 (+32/-0) | OrderServiceTest#previewOrder_whenRiskRejected_returnsDecisionWithAmountsWithoutSideEffects
+  HUNK #22: L589-L618 (+30/-0) | OrderServiceTest#previewOrder_whenCouponInvalid_returnsZeroDiscountConclusionWithoutSideEffects
+  HUNK #23: L619-L630 (+12/-0) | OrderServiceTest#previewOrder_whenQuantityExceedsLimit_throwsQuantityLimitWithoutAnyRpc
+  HUNK #24: L631-L643 (+13/-0) | OrderServiceTest#previewOrder_whenProductMissing_throwsProductNotFoundWithoutAnyRpc
+  HUNK #25: L644-L656 (+13/-0) | OrderServiceTest#previewOrder_whenProductOffSale_throwsProductOffSaleWithoutAnyRpc
+  HUNK #26: L657-L669 (+13/-0) | OrderServiceTest#previewOrder_whenStockInsufficient_throwsInsufficientStockWithoutAnyRpc
+  HUNK #27: L678-L690 (+10/-0) | OrderServiceTest#product
+  HUNK #28: L691-L698 (+8/-0) | OrderServiceTest#createRequest
+FILE [MODIFIED] pricing-risk-service/src/main/java/com/company/pricing/entity/Coupon.java (+2/-0)
+  HUNK #29: L17-L25 (+2/-0) | Coupon (fields)
+FILE [MODIFIED] pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponMapper.java (+4/-0)
+  HUNK #30: L3-L16 (+4/-0) | CouponMapper#selectByCodeForUpdate
+FILE [MODIFIED] pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java (+97/-16)
+  HUNK #31: L9-L17 (+2/-0) | PricingRiskService (imports) [boilerplate]
+  HUNK #32: L19-L25 (+1/-0) | PricingRiskService (imports) [boilerplate]
+  HUNK #33: L28-L41 (+4/-0) | PricingRiskService (fields/preamble)
+  HUNK #34: L57-L73 (+11/-0) | PricingRiskService#checkRisk
+  HUNK #35: L84-L147 (+43/-13) | PricingRiskService#calculateAndConsumeCoupon
+  HUNK #36: L148-L161 (+10/-3) | PricingRiskService#releaseCoupon
+  HUNK #37: L165-L180 (+16/-0) | PricingRiskService#rejectCoupon
+  HUNK #38: L181-L191 (+10/-0) | PricingRiskService#calculated
+FILE [MODIFIED] pricing-risk-service/src/main/resources/application.yml (+1/-0)
+  HUNK #39: L26-L32 (+1/-0) | mybatis-plus:
+FILE [MODIFIED] pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java (+271/-14)
+  HUNK #40: L1-L42 (+18/-0) | PricingRiskServiceTest (fields/preamble)
+  HUNK #41: L43-L50 (+2/-1) | PricingRiskServiceTest#setUp
+  HUNK #42: L51-L59 (+8/-7) | PricingRiskServiceTest#checkRisk_whenDailyTotalExceedsLimit_rejectsWithDailyDecision
+  HUNK #43: L60-L67 (+8/-0) | PricingRiskServiceTest#checkRisk_whenDailyTotalEqualsLimit_allowsOrder
+  HUNK #44: L68-L75 (+8/-0) | PricingRiskServiceTest#checkRisk_whenRecent24hAmountNull_treatsAsZero
+  HUNK #45: L76-L83 (+3/-0) | PricingRiskServiceTest#checkRisk_whenBlockedUser_hitsBlacklistBeforeDailyLimit
+  HUNK #46: L84-L91 (+7/-2) | PricingRiskServiceTest#checkRisk_whenSingleAmountExceedsLimit_hitsSingleLimitBeforeDailyLimit
+  HUNK #47: L92-L105 (+14/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenCouponExpired_throwsCouponInvalidWithoutConsumingOrWritingUsage
+  HUNK #48: L106-L120 (+15/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenPerUserLimitReached_throwsCouponExhaustedWithoutConsumingOrWritingUsage
+  HUNK #49: L121-L146 (+26/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenCouponUsable_consumesCouponAndWritesConsumedUsage
+  HUNK #50: L147-L160 (+14/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenRealConsumptionMissingOrderNo_throwsParamInvalidWithoutConsumingOrWritingUsage
+  HUNK #51: L161-L176 (+16/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenDryRunWithUsableCoupon_returnsAmountsWithoutAnyWrite
+  HUNK #52: L177-L189 (+13/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenDryRunWithExpiredCoupon_returnsInvalidConclusionWithoutException
+  HUNK #53: L190-L202 (+13/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenDryRunWithPerUserLimitReached_returnsInvalidConclusionWithoutException
+  HUNK #54: L203-L215 (+13/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenDryRunWithNoRemainingCount_returnsInvalidConclusionWithoutException
+  HUNK #55: L216-L236 (+21/-0) | PricingRiskServiceTest#calculateAndConsumeCoupon_whenNoCouponCode_returnsOriginalAmountWithoutTouchingCouponTables
+  HUNK #56: L237-L248 (+12/-0) | PricingRiskServiceTest#releaseCoupon_whenUsageReleased_restoresRemainingCountOnce
+  HUNK #57: L249-L260 (+12/-0) | PricingRiskServiceTest#releaseCoupon_whenUsageAlreadyReleasedOrCodeMismatch_neverRestoresRemainingCount
+  HUNK #58: L261-L268 (+8/-0) | PricingRiskServiceTest#assertInvalidCouponConclusion
+  HUNK #59: L269-L278 (+10/-0) | PricingRiskServiceTest#riskRequest
+  HUNK #60: L279-L289 (+7/-2) | PricingRiskServiceTest#realRequest
+  HUNK #61: L290-L300 (+11/-2) | PricingRiskServiceTest#dryRunRequest
+  HUNK #62: L301-L314 (+12/-0) | PricingRiskServiceTest#coupon
+FILE [MODIFIED] sql/init.sql (+25/-5)
+  HUNK #63: L28-L57 (+17/-0) | CREATE TABLE IF NOT EXISTS `t_coupon` (
+  HUNK #64: L101-L120 (+8/-5) | ON DUPLICATE KEY UPDATE
+FILE [ADDED] order-service/src/main/java/com/company/orderhub/dto/OrderPreviewResponse.java (+24/-0)
+  HUNK #65: L1-L24 (+24/-0) | (new file)
+FILE [ADDED] pricing-risk-service/src/main/java/com/company/pricing/entity/CouponUsage.java (+23/-0)
+  HUNK #66: L1-L23 (+23/-0) | (new file)
+FILE [ADDED] pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponUsageMapper.java (+16/-0)
+  HUNK #67: L1-L16 (+16/-0) | (new file)
+FILE [ADDED] sql/migration_20261206_coupon_risk_preview.sql (+35/-0)
+  HUNK #68: L1-L35 (+35/-0) | (new file)
