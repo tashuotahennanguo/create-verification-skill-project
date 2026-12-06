@@ -24,9 +24,9 @@
        │    按阶段按需加载技能 → 故障预演 + 真 Red→Green → 过 Maven 门禁 → 写精简 ai/impl-summary.md
        │
        └─ 阶段 4：独立代码评审 + 按需 CR 审阅台（@java-reviewer 只读子 Agent）
-            全新上下文 + 禁止改代码；确定性 Python 脚本先生成 ai/diff-index.json
-            4.1 AUDIT（Checker 扫描 → Judge 反向验真）
-            ├─ 发现 P0/P1 且回环 < 2 次 ──▶ 打回 @java-coder（MODE: FIX）定点修复并复验
+            全新上下文 + 禁止改代码；确定性 Python 脚本先生成 ai/diff-index.json 并完成 0-Token 预检（Surefire 时效/契约锁/红线正则/规模分级）
+            4.1 AUDIT（按规模自适应：常规单视角 FULL / 大变更双视角并行 CONTRACT + DEFECT → Checker 扫描 → Judge 反向验真）
+            ├─ 发现 P0/P1 且回环 < 2 次 ──▶ 打回 @java-coder（MODE: FIX）定点修复 ──▶ 标 [CHANGED_THIS_ROUND] 极简增量复验
             └─ 无 P0/P1 或达到熔断上限 ──▶ ⏸️ 汇报审计结论并询问用户是否生成 cr-review.html
                  ├─ 用户确认需要 ──▶ 4.2 NARRATE + 确定性渲染 cr-review.html 与 cr-brief.md
                  └─ 用户跳过 ──▶ 直接结束本次流程
@@ -77,7 +77,8 @@ docs/specs/
 │           ├── tasks.md                 # 分层原子任务清单与勾选状态
 │           ├── impl-summary.md          # Coder 精简交接单（门禁实录 / 实现决策日志 / 修复对照）
 │           ├── base.txt                 # 锁定的 Git Diff 基线 SHA
-│           ├── diff-index.json / .txt   # 确定性脚本生成的全量 Diff Hunk 索引
+│           ├── contract-lock.json       # design.md / ai/spec.md SHA-256 契约锁（防编码期误改）
+│           ├── diff-index.json / .txt   # 确定性脚本生成的全量 Diff Hunk 索引与 PRECHECK 预检报告
 │           └── review-data.json         # Reviewer 输出的结构化导读 JSON（仅生成审阅台时产出）
 └── archive/                             # PR 合入后可归档到此处，防止文档腐烂
 ```
@@ -106,5 +107,5 @@ docs/specs/
 
 1. 将 `.opencode/` 下的 `commands/spec-dev.md`、`agents/java-*.md` 及 `skills/` 中这 7 个 Skill 复制（或以内部插件分发）到目标仓库；
 2. 仅需在目标仓库根目录编写 1~2 页的 `CONSTITUTION.md`（写清该仓的 JDK/Spring 版本、分层约定、构建/单测/静态检查命令与禁止项）；
-3. 如团队已有自己的 `AGENTS.md`、`RULE.md`、`CLAUDE.md` 或 `.opencode/rules/*.md`，`java-coder` 与 `java-reviewer` 会自动发现并按改动路径筛选生效，评审阶段会在 `cr-brief.md` 中输出**《团队规范合规核对表》**逐条核验。推荐为关键硬规范加上 `[RULE-ID]`、生效路径、级别（`P0`/`P1`/`P2`）与 1 行反例以最大化检出率。
+3. 如团队已有自己的 `AGENTS.md`、`RULE.md`、`CLAUDE.md` 或 `.opencode/rules/*.md`，脚本与 Agent 会自动发现并按改动路径筛选生效，评审阶段会在 `cr-brief.md` 中输出**《团队规范合规核对表》**逐条核验。推荐为关键硬规范加上 `[RULE-ID]`、生效路径、级别（`P0`/`P1`/`P2`）与 1 行反例；凡可用正则精确识别的硬红线，还可额外补充 `- **机检正则**：\`...\``，由 `reviewdeck_local.py index` 在 LLM 评审前 100% 确定性扫出。
 4. 无需修改任何 Skill 主体即可直接使用 `/spec-dev`。

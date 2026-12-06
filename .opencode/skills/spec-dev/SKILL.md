@@ -18,7 +18,7 @@ metadata:
 1. 读取仓库根目录 `CONSTITUTION.md`（规范自动发现规则统一以 `java-spec-execution` §1 为准，不在此处重复罗列路径）。
 2. 为本次需求确定变更目录：`docs/specs/changes/<YYYYMMDD-kebab-slug>/`（记为 `<CHANGE_DIR>`），并严格执行**人机产物分层**：
    - **顶层 `<CHANGE_DIR>/`（仅放给人看的产物，最多 3 个文件）**：`design.md`、`cr-review.html`（按需）、`cr-brief.md`（按需）；
-   - **子目录 `<CHANGE_DIR>/ai/`（统一存放 AI 与脚本中间文件，人日常无需关注）**：`spec.md`、`tasks.md`、`impl-summary.md`、`base.txt`、`diff-index.json`、`diff-index.prev.json`、`diff-index.txt`、`review-data.json`。
+   - **子目录 `<CHANGE_DIR>/ai/`（统一存放 AI 与脚本中间文件，人日常无需关注）**：`spec.md`、`tasks.md`、`impl-summary.md`、`base.txt`、`contract-lock.json`、`diff-index.json`、`diff-index.prev.json`、`diff-index.txt`、`review-data.json`。
 3. **快慢车道判断**（先读相关源码再判断，不凭空猜测）：
    - **Fast Lane（轻量通道）**：仅涉及单模块、无表结构/RPC 契约变更、不涉及复杂并发或状态机的小改动或简单 Bug 修复。
      - 若符合，向用户确认是否走 Fast Lane；同意后跳过完整 `design.md`，用 10 行以内摘要确认根因、行为变化与改法 → 写入精简 `<CHANGE_DIR>/ai/spec.md` 与 `<CHANGE_DIR>/ai/tasks.md` → 直接进入阶段 3 和阶段 4。
@@ -65,13 +65,13 @@ metadata:
 
 **目标**：先锁定本次变更的 Git 基线防止 Diff 漂移，再让编码 Agent 在干净上下文中严格按契约、故障预演、真 Red→Green 先测后写与克制原则完成实现并通过确定性门禁。
 
-1. **锁定本次 Diff 基线**（主会话执行，仅首次进入阶段 3 时运行）：
+1. **锁定本次 Diff 基线与契约哈希**（主会话执行，仅首次进入阶段 3 时运行）：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
      --repo . \
      --out <CHANGE_DIR>/ai/base.txt
    ```
-   > 后续所有 `index` 命令必须传入 `--base-file <CHANGE_DIR>/ai/base.txt`，即使中途存在 commit 也不会错算审阅范围。
+   > 脚本会同步写入 `<CHANGE_DIR>/ai/contract-lock.json` 锁定 `design.md` / `ai/spec.md` 哈希；后续所有 `index` 命令必须传入 `--base-file <CHANGE_DIR>/ai/base.txt`，即使中途存在 commit 也不会错算审阅范围，且可确定性拦截契约篡改。
 2. **派发 `java-coder` subagent（`MODE: IMPLEMENT`）**（独立子会话，不倾倒阶段 1 的冗长闲聊）：
    - 若 `ai/tasks.md` 任务数 `<= 5` 且改动集中：单次派发完成全部任务（`MODE: IMPLEMENT`，`PHASE: ALL`）；
    - 若 `ai/tasks.md` 任务数 `> 5` 或跨 2+ 微服务：按 `ai/tasks.md` 的 `Phase` 分批派发多个独立 `java-coder` 子会话（每批声明 `MODE: IMPLEMENT`、`PHASE: Phase <k>` 与是否最终 Phase；`Phase >= 2` 同时传入 `<CHANGE_DIR>/ai/impl-summary.md` 承接上一批《Phase 交接备忘》与隐式决策），避免长上下文后半程退化。
@@ -91,26 +91,43 @@ metadata:
 
 设 `review_round = 1`，最大自动修复回环次数 `MAX_FIX_ROUNDS = 2`：
 
-### 4.1 审计与自动修复回环（`MODE: AUDIT`）
+### 4.1 审计与自动修复回环（`MODE: AUDIT` + 按规模自适应拆分）
 
-1. **生成确定性 Diff Hunk 索引**（主会话执行）：
+1. **生成确定性 Diff Hunk 索引与 0-Token 预检**（主会话执行）：
    ```bash
+   # 第 1 轮：
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
      --base-file <CHANGE_DIR>/ai/base.txt \
      --out <CHANGE_DIR>/ai/diff-index.json \
      --summary <CHANGE_DIR>/ai/diff-index.txt
+
+   # 第 2 轮及以上（先备份上一轮 diff-index.json -> diff-index.prev.json，再传入 --prev-index）：
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
+     --repo . \
+     --base-file <CHANGE_DIR>/ai/base.txt \
+     --prev-index <CHANGE_DIR>/ai/diff-index.prev.json \
+     --out <CHANGE_DIR>/ai/diff-index.json \
+     --summary <CHANGE_DIR>/ai/diff-index.txt
    ```
-   > 第 2 轮及以上在覆盖 `ai/diff-index.json` 前，先将上一轮文件备份为 `<CHANGE_DIR>/ai/diff-index.prev.json`，供渲染时高亮“本轮新增改动”。
-2. **启动全新的 `java-reviewer` subagent（`MODE: AUDIT`）**，仅传递：
-   - 模式声明：`MODE: AUDIT`，`round = <review_round>`；
-   - 路径：`<CHANGE_DIR>/design.md`、`<CHANGE_DIR>/ai/spec.md`、`<CHANGE_DIR>/ai/tasks.md`、`<CHANGE_DIR>/ai/impl-summary.md`、`<CHANGE_DIR>/ai/diff-index.txt`；
-   - **若 `round >= 2`**：同时传入**上一轮已确认的问题清单**，要求 Reviewer 先逐条核销旧 P0/P1 修复情况，再仅对本轮新改动 Hunk 扫描新的 P0/P1，确保回环收敛；
-   - 要求加载 `java-code-review-core`、`java-backend-pitfalls`、`java-anti-slop`，仅返回 **评审结论（VERDICT/COUNTS）+ Judge 反向验真后的结构化问题清单（P0/P1/P2）+ 团队规范核对摘要**（本阶段不输出 `review-data.json` 与 `cr-brief.md`）。
+   > 脚本自动在 `ai/diff-index.txt` 头部产出 `# === PRECHECK ===` 确定性事实块（变更规模分级 `FULL / SPLIT / INCREMENTAL_SINGLE`、规范自动发现、Surefire XML 实测与时效校验、契约锁、红线正则预扫、测试删行监控、`AC-x`/`Fix` 单测映射），第 2 轮起自动标注 `[CHANGED_THIS_ROUND]` 增量 Hunk。
+2. **按规模自适应派发全新的 `java-reviewer` subagent（`MODE: AUDIT`）**：
+   读取脚本输出的 `precheck.recommendedRoundScope`（及是否 Fast Lane）路由：
+   - **情形 1：大变更首轮（`round == 1`、非 Fast Lane 且 `recommendedAuditScope == SPLIT`，即 `prodFiles > 6` 或有效 Hunk `> 35` 或跨 `>= 2` 个业务服务模块 / `>= 3` 个子模块）** → **并行派发 2 个独立只读 `java-reviewer`**：
+     - **视角 1（`MODE: AUDIT`, `FOCUS: CONTRACT`, `round = 1`）**：仅加载 `java-code-review-core` + `java-anti-slop`，专注 Spec/决策一致性、隐式决策与 `// shortcut:` 漏报、团队规范逐条台账、单测有效性及防测试删行削弱、去 AI 味（编号 `FC-*`）；
+     - **视角 2（`MODE: AUDIT`, `FOCUS: DEFECT`, `round = 1`）**：仅加载 `java-code-review-core` + `java-backend-pitfalls`，专注 Java 后端排雷（`TX/SQL/CONC/SEC/JAVA`）、SQL/DDL 四方一致性、删除行副作用、`git grep` 影响面、故障模式与跨版本灰度兼容（编号 `FD-*`）；
+     - 两个视角均传入：`<CHANGE_DIR>/ai/diff-index.txt`、`ai/base.txt`、`ai/spec.md`、`ai/tasks.md`、`ai/impl-summary.md`、`design.md`；
+     - **主会话合并去重**：待两者均返回后，按 `文件:行号`（同文件 ±5 行内）合并重复问题（保留较严级别并汇总双方证据），按 `P0 → P1 → P2` 汇总；任一视角存在未决 P0/P1 则综合 `VERDICT: BLOCKED`；团队规范台账取自 `CONTRACT` 视角。
+   - **情形 2：常规中小变更或 Fast Lane 首轮（`round == 1` 且 `recommendedAuditScope == FULL` 或 Fast Lane）** → **派发 1 个 `java-reviewer`（`MODE: AUDIT`, `FOCUS: ALL`, `round = 1`）**：
+     - 传入 `ai/diff-index.txt`、`ai/base.txt`、`ai/spec.md`、`ai/tasks.md`、`ai/impl-summary.md`（Standard Lane 附 `design.md`，Fast Lane 省略 `design.md`）。
+   - **情形 3：复审收敛轮（`round >= 2`）**：
+     - 当 `recommendedRoundScope == INCREMENTAL_SINGLE`（本轮增量 Hunk `<= 15`，默认路径）：仅派发 **1 个 `java-reviewer`（`MODE: AUDIT`, `FOCUS: ALL`, `round = <review_round>`）** 走极简增量复审路径，传入 `ai/diff-index.txt`（含 `[CHANGED_THIS_ROUND]` 与 `PRECHECK`）、`ai/base.txt`、`ai/spec.md`、`ai/impl-summary.md` 与**上一轮合并后的已确认问题清单**（不重读 `design.md` 与无关规范）；
+     - 若单轮修复改动极大导致 `recommendedRoundScope == SPLIT`（增量 Hunk `> 15`）：沿用情形 1 双视角并行复验（各自核销对应前序问题 + 扫描增量 Hunk）。
+   - 所有 `MODE: AUDIT` 均**只返回评审结论（VERDICT/COUNTS）+ 预检核验摘要 + Judge 反向验真后的结构化问题清单（P0/P1/P2）+ 规范核对摘要（`DEFECT` 视角省略）**，本阶段严禁输出 `review-data.json` 与 `cr-brief.md`。
 3. **根据审计结论流转**：
    - **存在 P0 或 P1，且 `review_round <= MAX_FIX_ROUNDS`**：
-     1. 派发新的 `java-coder` subagent（**`MODE: FIX`**），仅传入 `MODE: FIX`、`<CHANGE_DIR>/ai/spec.md`、`<CHANGE_DIR>/ai/impl-summary.md` 与本轮 P0/P1 问题清单，要求走极简上下文定点修复、先红后绿补齐回归单测、重跑全量 `mvn test`，并在 `ai/impl-summary.md` 顶部更新门禁实录、在 §4《修复前后对照表》追加本轮记录。
-     2. `review_round += 1`，备份上一轮 `ai/diff-index.json` → `ai/diff-index.prev.json`，回到步骤 4.1.1 复验。
+     1. 派发新的 `java-coder` subagent（**`MODE: FIX`**），仅传入 `MODE: FIX`、`<CHANGE_DIR>/ai/spec.md`、`<CHANGE_DIR>/ai/impl-summary.md` 与本轮合并后的 P0/P1 问题清单，要求走极简上下文定点修复、先红后绿补齐 `@DisplayName("Fix <编号>: ...")` 回归单测、重跑全量 `mvn test`（保留新鲜 `target/surefire-reports/TEST-*.xml`），并在 `ai/impl-summary.md` 顶部更新门禁实录、在 §4《修复前后对照表》追加本轮记录。
+     2. `review_round += 1`，备份上一轮 `ai/diff-index.json` → `ai/diff-index.prev.json`，回到步骤 4.1.1（加 `--prev-index`）复验。
    - **无 P0/P1，或已达到 `MAX_FIX_ROUNDS` 熔断上限**：进入下方 **【按需渲染确认门禁】**。
 
 ### 【按需渲染确认门禁】（完成 4.1 后暂停询问用户）
@@ -153,7 +170,7 @@ metadata:
 
 1. 解析用户粘贴的变更目录、采纳的 AI 意见、隐式决策意见、人工行内修改意见（含精确 `文件:行号`）与全局说明。
 2. 派发新的 **`java-coder` subagent（`MODE: FIX`）**，传入 `MODE: FIX`、`<CHANGE_DIR>/ai/spec.md`、`<CHANGE_DIR>/ai/impl-summary.md` 与本轮人工修改清单，按极简上下文逐条定点修改、先红后绿补齐回归单测、跑通全量 `mvn test`，并在 `ai/impl-summary.md` 顶部更新门禁实录、在 §4《修复前后对照表》追加记录。
-3. 备份 `ai/diff-index.json` → `ai/diff-index.prev.json`，重新执行 4.1 复验（沿用 `<CHANGE_DIR>/ai/base.txt` 刷新索引 → `AUDIT` 核验所有人工意见已落实）；因用户已在审阅台内交互，复验通过后直接刷新 4.2（`NARRATE` 更新 `ai/review-data.json` → 脚本重渲染新版 `cr-review.html` 与 `cr-brief.md`），无需再次询问。
+3. 备份 `ai/diff-index.json` → `ai/diff-index.prev.json`，重新执行 4.1 复验（沿用 `<CHANGE_DIR>/ai/base.txt` 并传入 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json` 刷新索引与预检 → `AUDIT` 增量核验所有人工意见已落实）；因用户已在审阅台内交互，复验通过后直接刷新 4.2（`NARRATE` 更新 `ai/review-data.json` → 脚本重渲染新版 `cr-review.html` 与 `cr-brief.md`），无需再次询问。
 
 ---
 

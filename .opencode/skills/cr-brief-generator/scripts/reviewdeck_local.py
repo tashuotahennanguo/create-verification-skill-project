@@ -3,10 +3,11 @@
 reviewdeck_local.py (v3) — 零第三方依赖的本地交互式 Java Spec CR 审阅台与导读卡生成器（Python 3 标准库）
 
 核心能力：
-1. init-base 子命令：锁定当前 Git HEAD 到 <CHANGE_DIR>/ai/base.txt，防止中途提交导致 Diff 基线漂移。
+1. init-base 子命令：锁定当前 Git HEAD 到 <CHANGE_DIR>/ai/base.txt，并同步写入 contract-lock.json 锁定 design.md / ai/spec.md 哈希。
 2. index     子命令：基于完整源码解析 Java 类/接口顶层方法结构，精准归属与拆分所有 Hunk（含仅修改方法内部
-                     几行、跨多方法修改及接口抽象方法），自动识别胶水/导入 Hunk，并嵌入新版本全文以支持
-                     离线「查看完整方法」与 GitHub 式上下 20 行展开。
+                     几行、跨多方法修改及接口抽象方法），支持 --prev-index 标注本轮复审增量 Hunk，并在
+                     AUDIT 前执行 0-Token 确定性预检（规范自动发现、Surefire XML 实测与时效校验、契约锁、
+                     红线正则预扫、测试删行监控、AC/Fix 单测映射与变更规模分级）。
 3. render    子命令：校验 100% Hunk 覆盖率、实读未改动上下文片段、git grep 检索全仓真实调用点、解析
                      target/surefire-reports/TEST-*.xml 做实证分级（🔒 脚本核验 vs 🤖 AI 声明），同步产出
                      单文件离线 cr-review.html（含决策收件箱、可点击 SVG 全景图、Walkthrough 导读、测试规格折
@@ -16,6 +17,7 @@ reviewdeck_local.py (v3) — 零第三方依赖的本地交互式 Java Spec CR �
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -831,6 +833,726 @@ def build_untracked_file_entry(
 
 
 # ---------------------------------------------------------------------------
+# 阶段 4.1 AUDIT 前置确定性预检（规范自动发现 / 契约锁 / Surefire 时效 / 红线预扫 / 规模分级）
+# ---------------------------------------------------------------------------
+
+RULE_FILENAMES = (
+    "CONSTITUTION.md",
+    "AGENTS.md",
+    "AGENT.md",
+    "agent.md",
+    "RULE.md",
+    "CLAUDE.md",
+)
+
+FIX_DISPLAY_RE = re.compile(r"\bFix\s+([A-Z]+-\d+)\b", re.IGNORECASE)
+RULE_HEADING_RE = re.compile(r"^#{2,4}\s+\[([A-Za-z0-9_-]+)\]\s*(.+?)\s*$")
+RULE_SEVERITY_RE = re.compile(r"[（(]\s*(?:级别|severity)\s*[:：]\s*(P[012])\s*[）)]", re.IGNORECASE)
+TEST_DELETION_SIGNAL_RE = re.compile(
+    r"\b(?:assertThat|assertThatThrownBy|assertEquals|assertNotEquals|assertTrue|assertFalse|assertNull|assertNotNull|assertThrows|verify|never)\b|@(?:Test|ParameterizedTest|RepeatedTest)\b"
+)
+FASTJSON_RE = re.compile(r"\bcom\.alibaba\.fastjson2?\.|\bJSON\.(?:parseObject|parseArray|toJSONString|toJSONBytes)\s*\(")
+EXECUTORS_UNBOUNDED_RE = re.compile(r"\bExecutors\.new(?:FixedThreadPool|CachedThreadPool|SingleThreadExecutor|ScheduledThreadPool)\s*\(")
+SQL_DOLLAR_RE = re.compile(r"\$\{[^}]+\}")
+DISABLED_TEST_RE = re.compile(r"^\s*@(?:Disabled|Ignore)\b")
+SHORTCUT_MARKER_RE = re.compile(r"//\s*shortcut\s*:\s*(.+)$", re.IGNORECASE)
+COMMON_MODULE_SUFFIXES = ("-common", "-api", "-dto", "-spi", "-model", "-client", "-sdk", "-facade")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _infer_change_dir(repo: Path, base_file: Optional[str], change_dir_arg: Optional[str]) -> Optional[Path]:
+    if change_dir_arg:
+        p = Path(change_dir_arg)
+        return p if p.is_absolute() else (repo / p)
+    if base_file:
+        bf = Path(base_file)
+        if not bf.is_absolute():
+            bf = repo / bf
+        parent = bf.parent
+        return parent.parent if parent.name == "ai" else parent
+    return None
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern:
+    norm = normalize_rel_path(pattern.strip())
+    i = 0
+    n = len(norm)
+    parts: List[str] = ["^"]
+    while i < n:
+        if norm[i:i + 3] == "**/":
+            parts.append("(?:.*/)?")
+            i += 3
+        elif norm[i:i + 2] == "**":
+            parts.append(".*")
+            i += 2
+        elif norm[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif norm[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(norm[i]))
+            i += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def _match_any_glob(rel_path: str, globs: List[str]) -> bool:
+    if not globs:
+        return True
+    norm = normalize_rel_path(rel_path)
+    for g in globs:
+        try:
+            if _glob_to_regex(g).match(norm):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+def discover_rule_files(repo: Path, changed_paths: List[str]) -> List[Dict[str, Any]]:
+    """按 java-spec-execution §1.1 规则自动发现仓库及受影响子模块的团队规范文件（局部优先）。"""
+    discovered: List[Dict[str, Any]] = []
+    seen_lower: Set[str] = set()
+
+    def add_candidate(fp: Path, scope: str) -> None:
+        if not fp.is_file():
+            return
+        try:
+            rel = normalize_rel_path(str(fp.resolve().relative_to(repo.resolve())))
+        except ValueError:
+            return
+        key = rel.lower()
+        if key in seen_lower:
+            return
+        seen_lower.add(key)
+        discovered.append({"path": rel, "scope": scope})
+
+    # 1. 先按改动文件的目录自底向上收集局部规范（越靠近改动文件优先级越高）
+    ancestor_dirs: List[Path] = []
+    seen_dirs: Set[str] = set()
+    for rel in changed_paths:
+        norm = normalize_rel_path(rel)
+        parts = Path(norm).parts[:-1]
+        for depth in range(len(parts), 0, -1):
+            sub_dir = repo.joinpath(*parts[:depth])
+            dkey = str(sub_dir).lower()
+            if dkey not in seen_dirs:
+                seen_dirs.add(dkey)
+                ancestor_dirs.append(sub_dir)
+    # 按目录深度降序，保证局部子模块优先
+    ancestor_dirs.sort(key=lambda p: len(p.parts), reverse=True)
+    for d in ancestor_dirs:
+        if d.resolve() == repo.resolve():
+            continue
+        for fname in RULE_FILENAMES:
+            add_candidate(d / fname, "local")
+
+    # 2. 仓库根目录规范
+    for fname in RULE_FILENAMES:
+        add_candidate(repo / fname, "root")
+
+    # 3. .opencode/rules/**/*.md
+    rules_dir = repo / ".opencode" / "rules"
+    if rules_dir.is_dir():
+        for md in sorted(rules_dir.rglob("*.md")):
+            add_candidate(md, "rules-dir")
+
+    for idx, item in enumerate(discovered, start=1):
+        item["priority"] = idx
+    return discovered
+
+
+def parse_custom_regex_rules(
+    repo: Path,
+    rule_files: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """从 RULE.md / .opencode/rules/**/*.md 等规范文件中提取声明了 `机检正则` 的确定性规则。"""
+    rules: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    for rf in rule_files:
+        rel = rf["path"]
+        fp = repo / rel
+        if not fp.is_file():
+            continue
+        try:
+            lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+
+        cur: Optional[Dict[str, Any]] = None
+
+        def flush_cur() -> None:
+            nonlocal cur
+            if cur and cur.get("patterns"):
+                rules.append(cur)
+            cur = None
+
+        for ln in lines:
+            st = ln.strip()
+            hm = RULE_HEADING_RE.match(st)
+            if hm:
+                flush_cur()
+                rid = hm.group(1).strip()
+                rest = hm.group(2).strip()
+                sm = RULE_SEVERITY_RE.search(rest)
+                sev = sm.group(1).upper() if sm else "P1"
+                title = RULE_SEVERITY_RE.sub("", rest).strip()
+                cur = {
+                    "id": rid,
+                    "title": title,
+                    "severity": sev,
+                    "source": rel,
+                    "paths": [],
+                    "patterns": [],
+                }
+                continue
+            if cur is None:
+                continue
+            if st.startswith("---") or st.startswith("## "):
+                flush_cur()
+                continue
+            m_path = re.match(r"^-\s*\*\*(?:生效路径|适用路径|paths?)\*\*\s*[:：]\s*(.+)$", st, re.IGNORECASE)
+            if m_path:
+                val = m_path.group(1)
+                bt = re.findall(r"`([^`]+)`", val)
+                cur["paths"] = [x.strip() for x in (bt if bt else val.split(",")) if x.strip()]
+                continue
+            m_re = re.match(
+                r"^-\s*\*\*(?:机检正则|自动扫描正则|预检正则|precheck-regex)\*\*\s*[:：]\s*(.+)$",
+                st,
+                re.IGNORECASE,
+            )
+            if m_re:
+                val = m_re.group(1).strip()
+                bt = re.findall(r"`([^`]+)`", val)
+                raw_pats = bt if bt else ([val] if val else [])
+                for rp in raw_pats:
+                    try:
+                        cur["patterns"].append((rp, re.compile(rp)))
+                    except re.error as exc:
+                        warnings.append(f"{rel} [{cur['id']}] 无效机检正则 `{rp}`: {exc}")
+        flush_cur()
+
+    return rules, warnings
+
+
+def check_contract_lock(
+    repo: Path,
+    base_file: Optional[str],
+    change_dir: Optional[Path],
+) -> Dict[str, Any]:
+    """核验 design.md / ai/spec.md / ai/base.txt 自 init-base 锁定后是否遭到篡改。"""
+    lock_candidates: List[Path] = []
+    if base_file:
+        bf = Path(base_file)
+        if not bf.is_absolute():
+            bf = repo / bf
+        lock_candidates.append(bf.parent / "contract-lock.json")
+    if change_dir:
+        lock_candidates.append(change_dir / "ai" / "contract-lock.json")
+        lock_candidates.append(change_dir / "contract-lock.json")
+
+    lock_path = next((p for p in lock_candidates if p.is_file()), None)
+    if lock_path is None:
+        return {"status": "NOT_CONFIGURED", "lockFile": None, "lockedFiles": [], "violations": []}
+
+    try:
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        return {
+            "status": "TAMPERED",
+            "lockFile": normalize_rel_path(str(lock_path)),
+            "lockedFiles": [],
+            "violations": [f"contract-lock.json 无法解析: {exc}"],
+        }
+
+    violations: List[str] = []
+    locked_files = lock_data.get("files") or {}
+    for rel, expected_sha in locked_files.items():
+        fp = repo / normalize_rel_path(rel)
+        if not fp.is_file():
+            violations.append(f"{rel}: 契约文件已丢失")
+        else:
+            actual_sha = _sha256_file(fp)
+            if actual_sha != expected_sha:
+                violations.append(f"{rel}: 内容自 init-base 锁定后被修改（违反 Immutable Spec）")
+
+    expected_base = str(lock_data.get("baseCommit") or "").strip()
+    if expected_base and base_file:
+        bf = Path(base_file)
+        if not bf.is_absolute():
+            bf = repo / bf
+        if bf.is_file():
+            actual_base = ""
+            for ln in bf.read_text(encoding="utf-8-sig").splitlines():
+                if ln.strip():
+                    actual_base = ln.strip()
+                    break
+            if actual_base != expected_base:
+                violations.append(f"ai/base.txt: 基线 SHA 从 {expected_base[:8]} 被改为 {actual_base[:8]}")
+
+    try:
+        lock_rel = normalize_rel_path(str(lock_path.resolve().relative_to(repo.resolve())))
+    except ValueError:
+        lock_rel = normalize_rel_path(str(lock_path))
+
+    return {
+        "status": "TAMPERED" if violations else "OK",
+        "lockFile": lock_rel,
+        "lockedFiles": list(locked_files.keys()),
+        "violations": violations,
+    }
+
+
+def check_surefire_and_staleness(
+    repo: Path,
+    files: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """核验真实 Surefire XML 报告，并校验其时间是否晚于本次最后一次源码/测试改动。"""
+    summary, by_key = parse_surefire_reports(repo)
+    latest_xml_mtime = float(summary.get("latestMtime") or 0.0)
+
+    watch_exts = {".java", ".xml", ".yml", ".yaml", ".properties", ".sql"}
+    stale_files: List[str] = []
+    if summary["found"] and latest_xml_mtime > 0:
+        for f in files:
+            if f.get("status") == "DELETED":
+                continue
+            rel = f.get("path", "")
+            if Path(rel).suffix.lower() not in watch_exts:
+                continue
+            fp = repo / rel
+            if fp.is_file():
+                try:
+                    fm = fp.stat().st_mtime
+                    if fm > latest_xml_mtime + 2.0:
+                        stale_files.append(rel)
+                except OSError:
+                    continue
+
+    if not summary["found"]:
+        gate_status = "MISSING"
+    elif summary["failures"] > 0 or summary["errors"] > 0 or summary["skipped"] > 0:
+        gate_status = "FAILED"
+    elif stale_files:
+        gate_status = "STALE"
+    else:
+        gate_status = "FRESH_PASS"
+
+    gate_info = {
+        **summary,
+        "status": gate_status,
+        "staleFiles": stale_files[:10],
+        "staleCount": len(stale_files),
+    }
+    return gate_info, by_key
+
+
+def scan_fix_display_names(files: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """从变更测试文件中扫描 @DisplayName("Fix F-1: ...") 回归测试映射。"""
+    fix_map: Dict[str, List[str]] = {}
+    for f in files:
+        if not is_test_path(f.get("path", "")):
+            continue
+        for m in f.get("methods", []):
+            disp = str(m.get("displayName") or "")
+            if not disp:
+                continue
+            for fm in FIX_DISPLAY_RE.finditer(disp):
+                fid = fm.group(1).upper()
+                fix_map.setdefault(fid, [])
+                if m["symbol"] not in fix_map[fid]:
+                    fix_map[fid].append(m["symbol"])
+    return fix_map
+
+
+def _is_java_comment_line(text: str) -> bool:
+    st = text.strip()
+    return st.startswith("//") or st.startswith("/*") or st.startswith("*")
+
+
+def _is_mapper_xml(rel_path: str, new_lines: List[str]) -> bool:
+    norm = normalize_rel_path(rel_path).lower()
+    if not norm.endswith(".xml") or norm.endswith("/pom.xml") or norm == "pom.xml":
+        return False
+    if "/mapper/" in f"/{norm}":
+        return True
+    head = "\n".join(new_lines[:40]).lower()
+    return "<mapper" in head
+
+
+def _transactional_missing_rollback(new_lines: List[str], line_num: int) -> bool:
+    idx = line_num - 1
+    if idx < 0 or idx >= len(new_lines):
+        return False
+    cur = new_lines[idx]
+    if _is_java_comment_line(cur) or "@Transactional" not in cur:
+        return False
+    # 收集完整注解文本（支持多行）
+    pos = cur.find("@Transactional")
+    tail = cur[pos + len("@Transactional"):].lstrip()
+    if not tail.startswith("("):
+        return True
+    buf = cur[pos:]
+    bal = buf.count("(") - buf.count(")")
+    k = idx + 1
+    while bal > 0 and k < len(new_lines) and (k - idx) <= 6:
+        buf += " " + new_lines[k]
+        bal += new_lines[k].count("(") - new_lines[k].count(")")
+        k += 1
+    if "rollbackFor" in buf or re.search(r"readOnly\s*=\s*true", buf):
+        return False
+    return True
+
+
+def run_deterministic_redline_scan(
+    repo: Path,
+    files: List[Dict[str, Any]],
+    custom_rules: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """对 Diff 新增行与测试删除行执行 0-Token 确定性红线预扫。"""
+    pom_modified: List[str] = []
+    hits: List[Dict[str, Any]] = []
+    shortcuts: List[Dict[str, Any]] = []
+    test_deletions: List[Dict[str, Any]] = []
+    seen_hits: Set[Tuple[str, str, int]] = set()
+
+    def add_hit(rule_id: str, severity: str, rel: str, ln: int, msg: str, snippet: str, source: str) -> None:
+        key = (rule_id, rel, ln)
+        if key in seen_hits:
+            return
+        seen_hits.add(key)
+        hits.append({
+            "ruleId": rule_id,
+            "severity": severity,
+            "file": rel,
+            "line": ln,
+            "message": msg,
+            "snippet": snippet.strip()[:120],
+            "source": source,
+        })
+
+    for f in files:
+        rel = normalize_rel_path(f.get("path", ""))
+        low = rel.lower()
+        is_test = is_test_path(rel)
+        is_java = low.endswith(".java")
+        is_pom = low == "pom.xml" or low.endswith("/pom.xml")
+        new_lines = f.get("newLines") or []
+        is_mapper_xml = _is_mapper_xml(rel, new_lines)
+
+        if is_pom:
+            pom_modified.append(rel)
+
+        for h in f.get("hunks", []):
+            for ln_obj in h.get("lines", []):
+                ltype = ln_obj.get("type")
+                text = str(ln_obj.get("text") or "")
+
+                if ltype == "del" and is_test and is_java:
+                    if not _is_java_comment_line(text) and TEST_DELETION_SIGNAL_RE.search(text):
+                        test_deletions.append({
+                            "file": rel,
+                            "oldLine": ln_obj.get("oldLine"),
+                            "hunkId": h.get("id"),
+                            "snippet": text.strip()[:120],
+                        })
+                    continue
+
+                if ltype != "add":
+                    continue
+
+                new_ln = int(ln_obj.get("newLine") or 0)
+
+                # 1. shortcut 显式标记收集（供核对 impl-summary.md）
+                if is_java and not is_test:
+                    sm = SHORTCUT_MARKER_RE.search(text)
+                    if sm:
+                        shortcuts.append({
+                            "file": rel,
+                            "line": new_ln,
+                            "note": sm.group(1).strip()[:120],
+                        })
+
+                # 2. 内置确定性硬红线
+                if is_pom and re.search(r"fastjson2?", text, re.IGNORECASE):
+                    add_hit("RULE-JSON-01", "P0", rel, new_ln, "pom.xml 新增 fastjson 依赖", text, "builtin")
+
+                if is_java and not _is_java_comment_line(text):
+                    if FASTJSON_RE.search(text):
+                        add_hit("RULE-JSON-01", "P0", rel, new_ln, "疑似引入/调用 Fastjson", text, "builtin")
+
+                    if is_test:
+                        if DISABLED_TEST_RE.search(text):
+                            add_hit("TEST-INTEGRITY", "P0", rel, new_ln, "测试新增 @Disabled/@Ignore（严禁跳过测试凑绿）", text, "builtin")
+                    else:
+                        if EXECUTORS_UNBOUNDED_RE.search(text):
+                            add_hit("PITFALL-JAVA-04", "P1", rel, new_ln, "使用无界队列/无界线程的 Executors 工厂方法", text, "builtin")
+                        if "@Transactional" in text and _transactional_missing_rollback(new_lines, new_ln):
+                            add_hit("PITFALL-TX-02", "P1", rel, new_ln, "@Transactional 未声明 rollbackFor = Exception.class", text, "builtin")
+                        if SQL_DOLLAR_RE.search(text) and "@Value" not in text:
+                            ctx_start = max(0, new_ln - 25)
+                            ctx_chunk = "\n".join(new_lines[ctx_start:new_ln])
+                            if re.search(r"@(?:Select|Update|Insert|Delete|SelectProvider|UpdateProvider)\b", ctx_chunk):
+                                add_hit("PITFALL-SQL-01", "P0", rel, new_ln, "注解 SQL 中出现 ${} 拼接，存在 SQL 注入风险", text, "builtin")
+
+                if is_mapper_xml and SQL_DOLLAR_RE.search(text) and not text.strip().startswith("<!--"):
+                    add_hit("PITFALL-SQL-01", "P0", rel, new_ln, "MyBatis XML 中出现 ${} 拼接，存在 SQL 注入风险", text, "builtin")
+
+                # 3. RULE.md / .opencode/rules/**/*.md 中声明的自定义机检正则
+                for cr in custom_rules:
+                    if not _match_any_glob(rel, cr["paths"]):
+                        continue
+                    if is_java and _is_java_comment_line(text):
+                        continue
+                    for raw_pat, compiled in cr["patterns"]:
+                        if compiled.search(text):
+                            add_hit(
+                                cr["id"],
+                                cr["severity"],
+                                rel,
+                                new_ln,
+                                f"{cr['title']}（命中机检正则 `{raw_pat}`）",
+                                text,
+                                cr["source"],
+                            )
+                            break
+
+    return {
+        "pomModified": pom_modified,
+        "redlineHits": hits,
+        "shortcuts": shortcuts,
+        "testDeletions": test_deletions,
+    }
+
+
+def compute_review_sizing(
+    repo: Path,
+    files: List[Dict[str, Any]],
+    changed_since_prev: Optional[Set[int]] = None,
+    has_prev_index: bool = False,
+) -> Dict[str, Any]:
+    """按变更体量与跨模块复杂度，输出确定性评审规模分级（FULL vs SPLIT / INCREMENTAL_SINGLE）。"""
+    prod_files = [f for f in files if not is_test_path(f.get("path", ""))]
+    test_files = [f for f in files if is_test_path(f.get("path", ""))]
+    effective_hunks = sum(
+        1 for f in files for h in f.get("hunks", []) if not h.get("isBoilerplate")
+    )
+    changed_lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in files)
+
+    touched_modules_set: Set[str] = set()
+    for f in files:
+        parts = Path(normalize_rel_path(f.get("path", ""))).parts
+        if len(parts) >= 2:
+            top = parts[0]
+            if (repo / top / "pom.xml").is_file() or (repo / top / "src").is_dir():
+                touched_modules_set.add(top)
+    touched_modules = sorted(touched_modules_set)
+    service_modules = [
+        m for m in touched_modules
+        if not any(m.lower().endswith(suf) for suf in COMMON_MODULE_SUFFIXES)
+    ]
+
+    split_reasons: List[str] = []
+    if len(prod_files) > 6:
+        split_reasons.append(f"prodFiles={len(prod_files)} > 6")
+    if effective_hunks > 35:
+        split_reasons.append(f"effectiveHunks={effective_hunks} > 35")
+    if len(service_modules) >= 2:
+        split_reasons.append(f"serviceModules={len(service_modules)} ({', '.join(service_modules)})")
+    elif len(touched_modules) >= 3:
+        split_reasons.append(f"touchedModules={len(touched_modules)} ({', '.join(touched_modules)})")
+
+    recommended_scope = "SPLIT" if split_reasons else "FULL"
+    delta_count = len(changed_since_prev or set()) if has_prev_index else None
+    if has_prev_index:
+        round_scope = "INCREMENTAL_SINGLE" if (delta_count or 0) <= 15 else "SPLIT"
+    else:
+        round_scope = recommended_scope
+
+    return {
+        "totalFiles": len(files),
+        "prodFiles": len(prod_files),
+        "testFiles": len(test_files),
+        "effectiveHunks": effective_hunks,
+        "changedLines": changed_lines,
+        "touchedModules": touched_modules,
+        "serviceModules": service_modules,
+        "recommendedAuditScope": recommended_scope,
+        "recommendedRoundScope": round_scope,
+        "splitReasons": split_reasons,
+        "deltaHunksCount": delta_count,
+    }
+
+
+def build_precheck_payload(
+    repo: Path,
+    files: List[Dict[str, Any]],
+    base_file: Optional[str],
+    change_dir: Optional[Path],
+    changed_since_prev: Set[int],
+    has_prev_index: bool,
+) -> Dict[str, Any]:
+    changed_paths = [f.get("path", "") for f in files]
+    rule_files = discover_rule_files(repo, changed_paths)
+    custom_rules, rule_warnings = parse_custom_regex_rules(repo, rule_files)
+    contract_lock = check_contract_lock(repo, base_file, change_dir)
+    surefire_gate, surefire_map = check_surefire_and_staleness(repo, files)
+    redlines = run_deterministic_redline_scan(repo, files, custom_rules)
+    sizing = compute_review_sizing(repo, files, changed_since_prev, has_prev_index)
+
+    ac_map_raw = scan_ac_display_names({"files": files})
+    ac_coverage: List[Dict[str, Any]] = []
+    for ac_id in sorted(ac_map_raw.keys(), key=lambda x: int(x.split("-")[1])):
+        tests = ac_map_raw[ac_id]
+        passed = [t for t in tests if surefire_map.get(t, {}).get("status") == "PASSED"]
+        failed = [t for t in tests if surefire_map.get(t, {}).get("status") in ("FAILED", "ERROR")]
+        ac_coverage.append({
+            "acId": ac_id,
+            "tests": tests,
+            "passedCount": len(passed),
+            "failedCount": len(failed),
+            "verified": len(passed) > 0 and len(failed) == 0,
+        })
+
+    fix_map_raw = scan_fix_display_names(files)
+    fix_coverage: List[Dict[str, Any]] = []
+    for fid in sorted(fix_map_raw.keys()):
+        tests = fix_map_raw[fid]
+        passed = [t for t in tests if surefire_map.get(t, {}).get("status") == "PASSED"]
+        fix_coverage.append({
+            "findingId": fid,
+            "tests": tests,
+            "passedCount": len(passed),
+            "verified": len(passed) > 0,
+        })
+
+    return {
+        "sizing": sizing,
+        "ruleFiles": rule_files,
+        "customRegexRulesCount": len(custom_rules),
+        "customRegexWarnings": rule_warnings,
+        "contractLock": contract_lock,
+        "surefire": surefire_gate,
+        "pomModified": redlines["pomModified"],
+        "redlineHits": redlines["redlineHits"],
+        "shortcuts": redlines["shortcuts"],
+        "testDeletions": redlines["testDeletions"],
+        "acTestCoverage": ac_coverage,
+        "fixTestCoverage": fix_coverage,
+        "deltaHunkIds": sorted(changed_since_prev) if has_prev_index else [],
+    }
+
+
+def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
+    """将确定性预检结果格式化为 diff-index.txt 头部简洁块，供主会话与 Reviewer 直接消费。"""
+    lines: List[str] = ["# === PRECHECK (Deterministic Script Facts) ==="]
+    sz = precheck["sizing"]
+    mods = ", ".join(sz["touchedModules"]) if sz["touchedModules"] else "root"
+    reasons = f" ({'; '.join(sz['splitReasons'])})" if sz["splitReasons"] else ""
+    lines.append(
+        f"# AuditScope: {sz['recommendedRoundScope']} | Round1Scope: {sz['recommendedAuditScope']}{reasons}"
+    )
+    lines.append(
+        f"# Sizing: prodFiles={sz['prodFiles']}, testFiles={sz['testFiles']}, effectiveHunks={sz['effectiveHunks']}, lines={sz['changedLines']}, modules=[{mods}]"
+    )
+
+    if sz["deltaHunksCount"] is not None:
+        ids = ", ".join(f"#{i}" for i in precheck["deltaHunkIds"][:40])
+        suffix = " ..." if len(precheck["deltaHunkIds"]) > 40 else ""
+        lines.append(f"# RoundDelta: {sz['deltaHunksCount']} changed hunks since prev -> [{ids}{suffix}]")
+
+    sf = precheck["surefire"]
+    sf_line = (
+        f"# SurefireGate: {sf['status']} | total={sf['total']}, passed={sf['passed']}, "
+        f"failures={sf['failures']}, errors={sf['errors']}, skipped={sf['skipped']}"
+    )
+    if sf.get("reportTime"):
+        sf_line += f" | reportTime={sf['reportTime']}"
+    lines.append(sf_line)
+    if sf["status"] == "STALE" and sf.get("staleFiles"):
+        lines.append(f"#   [WARN] STALE_TEST_REPORT: 源码晚于 Surefire XML -> {', '.join(sf['staleFiles'])}")
+    elif sf["status"] == "MISSING":
+        lines.append("#   [WARN] MISSING_TEST_REPORT: 未找到 target/surefire-reports/TEST-*.xml")
+    elif sf["status"] == "FAILED":
+        lines.append("#   [ALERT] SUREFIRE_FAILED: 存在失败/错误/跳过单测，须阻断（P0）")
+
+    cl = precheck["contractLock"]
+    if cl["status"] == "TAMPERED":
+        lines.append(f"# ContractLock: TAMPERED ({len(cl['violations'])} violations)")
+        for v in cl["violations"]:
+            lines.append(f"#   [ALERT] {v}")
+    else:
+        lines.append(f"# ContractLock: {cl['status']} (locked={len(cl['lockedFiles'])})")
+
+    if precheck["pomModified"]:
+        lines.append(f"# PomModified: YES -> {', '.join(precheck['pomModified'])} (核对是否经 Spec 批准)")
+    else:
+        lines.append("# PomModified: NO")
+
+    rf_list = [f"{r['path']}({r['scope']})" for r in precheck["ruleFiles"]]
+    lines.append(
+        f"# RuleFiles (local-first): {', '.join(rf_list) if rf_list else 'none'} | customRegexRules={precheck['customRegexRulesCount']}"
+    )
+    for w in precheck.get("customRegexWarnings") or []:
+        lines.append(f"#   [WARN] {w}")
+
+    hits = precheck["redlineHits"]
+    if hits:
+        lines.append(f"# RedlineHits: {len(hits)} (确定性预扫命中，须逐条复核)")
+        for h in hits[:30]:
+            lines.append(f"#   [{h['severity']}][{h['ruleId']}] {h['file']}:{h['line']} — {h['message']}")
+    else:
+        lines.append("# RedlineHits: 0")
+
+    td = precheck["testDeletions"]
+    if td:
+        lines.append(f"# TestDeletionWatch: {len(td)} deleted assertion/test lines (严查是否削弱旧测试)")
+        for item in td[:15]:
+            lines.append(f"#   [DEL] {item['file']}:oldL{item['oldLine']} (HUNK #{item['hunkId']}) -> {item['snippet']}")
+    else:
+        lines.append("# TestDeletionWatch: 0")
+
+    sc = precheck["shortcuts"]
+    if sc:
+        lines.append(f"# ShortcutMarkers: {len(sc)} (核对是否已记录在 ai/impl-summary.md)")
+        for item in sc[:15]:
+            lines.append(f"#   [SLOP-03] {item['file']}:{item['line']} — {item['note']}")
+
+    ac_cov = precheck["acTestCoverage"]
+    if ac_cov:
+        ac_tokens = [
+            f"{a['acId']}({'OK:' + str(a['passedCount']) if a['verified'] else 'UNVERIFIED:' + str(len(a['tests']))})"
+            for a in ac_cov
+        ]
+        lines.append(f"# AcDisplayNameCoverage: {', '.join(ac_tokens)}")
+    else:
+        lines.append("# AcDisplayNameCoverage: none detected in diff test files")
+
+    fix_cov = precheck["fixTestCoverage"]
+    if fix_cov:
+        fix_tokens = [
+            f"{fx['findingId']}({'OK:' + str(fx['passedCount']) if fx['verified'] else 'UNVERIFIED'})"
+            for fx in fix_cov
+        ]
+        lines.append(f"# FixRegressionTests: {', '.join(fix_tokens)}")
+
+    lines.append("# === END PRECHECK ===")
+    lines.append("")
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # 子命令：init-base 与 index
 # ---------------------------------------------------------------------------
 
@@ -844,7 +1566,35 @@ def cmd_init_base(args: argparse.Namespace) -> int:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(sha + "\n", encoding="utf-8")
-    print(json.dumps({"status": "OK", "baseCommit": sha, "baseFile": str(out_path)}, ensure_ascii=False))
+
+    # 同步锁定不可变契约文件（design.md / ai/spec.md）SHA-256，供阶段 4.1 确定性防篡改校验
+    change_dir = _infer_change_dir(repo, str(out_path), getattr(args, "change_dir", None))
+    locked_files: Dict[str, str] = {}
+    if change_dir and change_dir.is_dir():
+        for rel_candidate in ("design.md", "ai/spec.md", "spec.md"):
+            fp = change_dir / rel_candidate
+            if fp.is_file():
+                try:
+                    rel_repo = normalize_rel_path(str(fp.resolve().relative_to(repo)))
+                except ValueError:
+                    rel_repo = normalize_rel_path(str(fp))
+                locked_files[rel_repo] = _sha256_file(fp)
+
+    lock_path = out_path.parent / "contract-lock.json"
+    lock_payload = {
+        "baseCommit": sha,
+        "lockedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "files": locked_files,
+    }
+    lock_path.write_text(json.dumps(lock_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(json.dumps({
+        "status": "OK",
+        "baseCommit": sha,
+        "baseFile": str(out_path),
+        "contractLockFile": str(lock_path),
+        "lockedFiles": list(locked_files.keys()),
+    }, ensure_ascii=False))
     return 0
 
 
@@ -911,7 +1661,7 @@ def cmd_index(args: argparse.Namespace) -> int:
     total_add = sum(f["additions"] for f in files)
     total_del = sum(f["deletions"] for f in files)
 
-    index_payload = {
+    index_payload: Dict[str, Any] = {
         "schemaVersion": 3,
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "repo": repo.name,
@@ -929,6 +1679,23 @@ def cmd_index(args: argparse.Namespace) -> int:
         "files": files,
     }
 
+    has_prev_index = bool(getattr(args, "prev_index", None) and Path(args.prev_index).is_file())
+    changed_since_prev = compute_changed_since_prev(index_payload, getattr(args, "prev_index", None)) if has_prev_index else set()
+    for f in files:
+        for h in f["hunks"]:
+            h["changedSincePrev"] = int(h["id"]) in changed_since_prev
+
+    change_dir = _infer_change_dir(repo, args.base_file, getattr(args, "change_dir", None))
+    precheck = build_precheck_payload(
+        repo=repo,
+        files=files,
+        base_file=args.base_file,
+        change_dir=change_dir,
+        changed_since_prev=changed_since_prev,
+        has_prev_index=has_prev_index,
+    )
+    index_payload["precheck"] = precheck
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(index_payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -938,15 +1705,17 @@ def cmd_index(args: argparse.Namespace) -> int:
         f"# Files: {len(files)} | Hunks: {total_hunks} | +{total_add} / -{total_del} | MethodSplit: {split_methods}",
         "",
     ]
+    summary_lines.extend(format_precheck_summary_lines(precheck))
     for f in files:
         summary_lines.append(f"FILE [{f['status']}] {f['path']} (+{f['additions']}/-{f['deletions']})")
         for h in f["hunks"]:
             end_new = h["newStart"] + max(h["newCount"] - 1, 0)
             tag = h.get("symbol") or h.get("section") or ""
             bp = " [boilerplate]" if h.get("isBoilerplate") else ""
+            delta_tag = " [CHANGED_THIS_ROUND]" if h.get("changedSincePrev") else ""
             sec = f" | {tag}" if tag else ""
             summary_lines.append(
-                f"  HUNK #{h['id']}: L{h['newStart']}-L{end_new} (+{h['additions']}/-{h['deletions']}){sec}{bp}"
+                f"  HUNK #{h['id']}: L{h['newStart']}-L{end_new} (+{h['additions']}/-{h['deletions']}){sec}{bp}{delta_tag}"
             )
     summary_text = "\n".join(summary_lines) + "\n"
 
@@ -961,6 +1730,21 @@ def cmd_index(args: argparse.Namespace) -> int:
         "summaryPath": str(args.summary) if args.summary else None,
         "baseCommit": index_payload["baseCommit"],
         "stats": index_payload["stats"],
+        "precheck": {
+            "recommendedAuditScope": precheck["sizing"]["recommendedAuditScope"],
+            "recommendedRoundScope": precheck["sizing"]["recommendedRoundScope"],
+            "splitReasons": precheck["sizing"]["splitReasons"],
+            "deltaHunksCount": precheck["sizing"]["deltaHunksCount"],
+            "surefireStatus": precheck["surefire"]["status"],
+            "surefirePassed": precheck["surefire"]["passed"],
+            "surefireTotal": precheck["surefire"]["total"],
+            "contractLockStatus": precheck["contractLock"]["status"],
+            "pomModified": precheck["pomModified"],
+            "redlineHitCount": len(precheck["redlineHits"]),
+            "testDeletionWatchCount": len(precheck["testDeletions"]),
+            "ruleFiles": [r["path"] for r in precheck["ruleFiles"]],
+            "customRegexRulesCount": precheck["customRegexRulesCount"],
+        },
     }, ensure_ascii=False))
     return 0
 
@@ -1065,6 +1849,7 @@ def parse_surefire_reports(repo: Path) -> Tuple[Dict[str, Any], Dict[str, Dict[s
         "errors": errors,
         "skipped": skipped,
         "totalTimeSec": round(total_time, 2),
+        "latestMtime": latest_mtime,
         "reportTime": datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S") if latest_mtime else "",
         "suites": suites,
     }
@@ -2099,16 +2884,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="reviewdeck_local v3: 本地交互式 Java Spec CR 审阅台与导读卡生成器")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_base = sub.add_parser("init-base", help="记录当前 HEAD 到 base.txt 作为本次需求 Diff 基线")
+    p_base = sub.add_parser("init-base", help="记录当前 HEAD 到 base.txt 并锁定契约文件哈希（contract-lock.json）")
     p_base.add_argument("--repo", default=".", help="Git 仓库根目录")
     p_base.add_argument("--out", required=True, help="输出 base.txt 路径")
+    p_base.add_argument("--change-dir", default=None, help="可选变更目录（默认由 --out 自动推导）")
 
-    p_idx = sub.add_parser("index", help="采集 git diff + 未跟踪文件并生成带精确 Java 方法归属的 diff-index.json")
+    p_idx = sub.add_parser("index", help="采集 git diff + 未跟踪文件，执行确定性预检并生成带方法归属与增量标记的 diff-index.json")
     p_idx.add_argument("--repo", default=".", help="Git 仓库根目录")
     p_idx.add_argument("--base", default=None, help="可选基准 commit/branch")
     p_idx.add_argument("--base-file", default=None, help="可选基准文件路径（如 <CHANGE_DIR>/ai/base.txt）")
+    p_idx.add_argument("--prev-index", default=None, help="可选上一轮 diff-index.json（用于标记本轮增量 [CHANGED_THIS_ROUND]）")
+    p_idx.add_argument("--change-dir", default=None, help="可选变更目录（用于契约锁校验，默认由 --base-file 自动推导）")
     p_idx.add_argument("--out", required=True, help="输出 diff-index.json 路径")
-    p_idx.add_argument("--summary", default=None, help="可选输出人类/LLM 可读的 diff-index.txt")
+    p_idx.add_argument("--summary", default=None, help="可选输出人类/LLM 可读的 diff-index.txt（含 PRECHECK 块）")
     p_idx.add_argument("--include-docs", action="store_true", help="包含 docs/specs 与 .opencode 目录")
     p_idx.add_argument("--tracked-only", action="store_true", help="仅采集已跟踪文件，不含未跟踪新增文件")
     p_idx.add_argument("--no-method-split", action="store_true", help="关闭 Java 方法级子 Hunk 自动拆分")

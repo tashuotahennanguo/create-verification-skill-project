@@ -18,13 +18,14 @@ metadata:
 
 ## 确定性渲染架构（严禁 LLM 手写 HTML、Markdown 或手抄代码）
 
-1. **锁定基线（阶段 3 开始前执行一次）**：
+1. **锁定基线与契约哈希（阶段 3 开始前执行一次）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
      --repo . \
      --out <CHANGE_DIR>/ai/base.txt
    ```
-2. **采集 Hunk 索引（每轮评审前执行）**：
+   - 同步写入 `<CHANGE_DIR>/ai/contract-lock.json` 锁定 `design.md` 与 `ai/spec.md` 的 SHA-256 哈希，防编码期误改契约。
+2. **采集 Hunk 索引与 0-Token 确定性预检（每轮评审前执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
@@ -32,7 +33,8 @@ metadata:
      --out <CHANGE_DIR>/ai/diff-index.json \
      --summary <CHANGE_DIR>/ai/diff-index.txt
    ```
-   - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`（即使只改了方法内部几行或跨多个方法修改），并嵌入完整新文件内容供 HTML 展开完整方法与上下 20 行上下文。
+   > 第 2 轮及以上额外传入 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json`，脚本自动在 `diff-index.txt` 标注 `[CHANGED_THIS_ROUND]` 增量 Hunk。
+   - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`，嵌入完整新文件内容供 HTML 展开，并在 `diff-index.txt` 头部自动输出 **`PRECHECK` 确定性预检块**（变更规模分级 `FULL/SPLIT`、规范自动发现、Surefire XML 实测与时效校验、契约锁、内置与 `RULE.md` 自定义 `机检正则` 红线预扫、测试删行监控、`AC-x`/`Fix` 单测映射）。
 3. **导读数据编排（`java-reviewer` 在 `MODE: NARRATE` 下完成，经用户确认需要生成审阅台后执行）**：
    - 读取 `<CHANGE_DIR>/design.md`、`ai/spec.md`、`ai/impl-summary.md`、`ai/diff-index.txt` 与审计阶段确认的 findings/规范台账；
    - 严格按 [`references/review-data-schema.md`](references/review-data-schema.md)（v3）**仅产出 `review-data.json`**（由主会话落盘至 `<CHANGE_DIR>/ai/review-data.json`）；
