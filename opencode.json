@@ -13,3 +13,28 @@
     }
   }
 }
+//{
+//  "$schema": "https://opencode.ai/config.json",
+//  "agent": {
+//    "java-coder": {
+//      "model": "<provider>/<低阶高性价比编码模型>",
+//      "variant": "low"
+//    },
+//    "java-reviewer": {
+//      "model": "<provider>/<中阶或低阶评审模型>",
+//      "variant": "medium"
+//    }
+//  },
+//  "permission": {
+//    "skill": {
+//      "*": "allow",
+//      "create-verification-skill": "ask",
+//      "maintain-verification-skill": "ask",
+//      "run-verification": "allow",
+//      "verify-*": "allow",
+//      "spec-dev": "allow",
+//      "java-*": "allow",
+//      "cr-brief-generator": "allow"
+//    }
+//  }
+//}

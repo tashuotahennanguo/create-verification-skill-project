@@ -3,7 +3,7 @@
   "changeDir": "docs/specs/changes/20261206-coupon-risk-preview",
   "round": 2,
   "verdict": "PASS_WITH_COMMENTS",
-  "summary": "新增 t_coupon_usage 核销流水表作为退券幂等唯一事实源，t_coupon 增 per_user_limit/expires_at 并在 FOR UPDATE 锁券行下校验有效期与单用户限次；order-service 新增近 24h 有效订单聚合下传单日风控，orderNo 前移绑定流水与全部补偿路径，并新增只读 POST /api/v1/orders/preview（dryRun=true）。第 1 轮唯一 P1（F-1 券核销后下游异常缺补偿）已修复并新增 3 条回归单测，当前无 P0/P1 残留。",
+  "summary": "新增 t_coupon_usage 流水实现幂等退券与 FOR UPDATE 单用户限次，接入近 24h 单日风控与只读下单试算；第 1 轮 P1（补偿缺失）已修复，当前无阻断项。",
   "slopAudit": "通过（无多余抽象层、无新增 Maven 依赖、贴合原仓风格；仅预览与下单有少量商品校验重复见 P2 F-4）",
   "gates": {
     "compile": "✅",
@@ -169,11 +169,11 @@
       { "id": "n-ctrl", "label": "OrderController", "sub": "createOrder / +preview", "status": "modified", "groupId": "group-preview", "step": 1, "col": 0, "row": 0 },
       { "id": "n-create", "label": "OrderService#createOrder", "sub": "聚合 + orderNo前移 + 补偿", "status": "modified", "groupId": "group-order-create", "step": 1, "col": 1, "row": 0 },
       { "id": "n-preview", "label": "OrderService#previewOrder", "sub": "无事务只读编排", "status": "new", "groupId": "group-preview", "step": 2, "col": 1, "row": 1 },
-      { "id": "n-omap", "label": "OrderMapper.xml", "sub": "+近24h聚合 SQL", "status": "new", "groupId": "group-impact", "step": 2, "col": 1, "row": 2 },
-      { "id": "n-risk", "label": "PricingRisk#checkRisk", "sub": "+单日累计风控上限", "status": "modified", "groupId": "group-coupon", "step": 1, "col": 2, "row": 0 },
-      { "id": "n-calc", "label": "PricingRisk#calculate", "sub": "FOR UPDATE/限次/dryRun", "status": "modified", "groupId": "group-coupon", "step": 3, "col": 2, "row": 1 },
-      { "id": "n-rel", "label": "PricingRisk#releaseCoupon", "sub": "按流水影响行数幂等退券", "status": "modified", "groupId": "group-coupon", "step": 4, "col": 2, "row": 2 },
-      { "id": "n-db", "label": "t_coupon / t_coupon_usage", "sub": "+2列 +核销流水表", "status": "new", "groupId": "group-impact", "step": 3, "col": 3, "row": 1 }
+      { "id": "n-omap", "label": "OrderMapper.xml", "sub": "+近24h聚合 SQL", "status": "new", "groupId": "group-order-create", "step": 1, "col": 1, "row": 2 },
+      { "id": "n-risk", "label": "PricingRisk#checkRisk", "sub": "+单日累计风控上限", "status": "modified", "groupId": "group-order-create", "step": 2, "col": 2, "row": 0 },
+      { "id": "n-calc", "label": "PricingRisk#calculate", "sub": "FOR UPDATE/限次/dryRun", "status": "modified", "groupId": "group-order-create", "step": 3, "col": 2, "row": 1 },
+      { "id": "n-rel", "label": "PricingRisk#releaseCoupon", "sub": "按流水影响行数幂等退券", "status": "modified", "groupId": "group-refund-release", "step": 1, "col": 2, "row": 2 },
+      { "id": "n-db", "label": "t_coupon / t_coupon_usage", "sub": "+2列 +核销流水表", "status": "new", "groupId": "group-foundation", "step": 3, "col": 3, "row": 1 }
     ],
     "edges": [
       { "from": "n-ctrl", "to": "n-create", "label": "POST /orders" },
@@ -356,97 +356,43 @@
     { "id": "R-07", "summary": "单测 JUnit5 + Mockito + AssertJ，含无副作用断言", "source": "CONSTITUTION.md §4", "severity": "P2", "status": "✅ 合规", "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java", "line": 195, "evidence": "40 条单测命名规范，异常与只读分支均含 verify(never())" },
     { "id": "R-08", "summary": "事务内避免长耗时外部调用（既有模式说明）", "source": "CONSTITUTION.md §2", "severity": "P2", "status": "✅ 合规（沿用既有模式）", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 107, "evidence": "design.md §5 已明确沿用既有模式并补全补偿闭环" }
   ],
-  "focusPoints": [
-    {
-      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
-      "line": 119,
-      "topic": "补偿触发边界（关联隐式决策 ID-1）",
-      "reason": "确认业务口径：仅 RPC_CALL_FAILED + RuntimeException 回补，确定性券拒绝不回补，是否符合你的风险偏好。"
-    },
-    {
-      "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
-      "line": 152,
-      "topic": "真实 MySQL 并发退券与 FOR UPDATE 行锁行为",
-      "reason": "单测仅 mock Mapper；并发核销限次与取消/补偿同时退券只回补一次，需上线前跑 /verify 真库取证。"
-    },
-    {
-      "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
-      "line": 127,
-      "topic": "跨版本发布顺序（关联 B-3 / F-2）",
-      "reason": "先发 pricing 会导致旧 order-service 带券下单 400，先发 order-service 会导致旧 pricing 忽略 dryRun；建议同批发布。"
-    }
-  ],
+  "focusPoints": [],
   "groups": [
     {
-      "id": "group-impact",
-      "kind": "impact",
-      "title": "存量影响面与共享契约扩展",
-      "risk": "medium",
-      "description": "跨服务 RPC DTO 扩展、OrderMapper 只读聚合 SQL、风控配置及两套 DDL 迁移脚本——先确认不破坏老链路与存量库。",
-      "flow": [
-        { "label": "RPC DTO (+5可空字段)", "step": 1, "status": "modified" },
-        { "label": "近24h聚合SQL & 单日配置", "step": 2, "status": "new" },
-        { "label": "DDL & 存量迁移脚本", "step": 3, "status": "new" }
-      ],
-      "steps": [
-        {
-          "title": "跨服务 RPC 契约扩展（5 个可空字段）",
-          "narrative": "为保持两个微服务的单向依赖边界，所有新增能力都通过既有 RPC DTO 扩展可空包装字段传递：近 24h 消费额随 RiskCheckRequest 下传，dryRun 与 orderNo 随 PricingCalculateRequest 下传，券校验结论随 PricingCalculateResponse 返回。",
-          "refs": ["D-3", "D-4", "D-5", "B-3"],
-          "file": "order-common/src/main/java/com/company/common/rpc/PricingCalculateRequest.java",
-          "line": 28,
-          "hunks": [1, 2, 3],
-          "context": []
-        },
-        {
-          "title": "近 24h 有效订单聚合 SQL 与单日风控配置",
-          "narrative": "聚合 SQL 只统计 PENDING_PAYMENT 与 PAID 两种有效状态，用 COALESCE 防空结果 NPE，WHERE 条件对齐既有索引 idx_order_user_status(user_id, status, created_at) 避免全表扫描；单日上限默认 100 万分放在 pricing-risk-service 配置中便于按环境覆写。",
-          "refs": ["D-4", "B-4", "AC-1"],
-          "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
-          "line": 17,
-          "hunks": [6, 12, 39],
-          "context": []
-        },
-        {
-          "title": "表结构升级（init.sql 新库 + migration 存量库）",
-          "narrative": "init.sql 的 CREATE TABLE IF NOT EXISTS 不会给存量库补列，因此同时提供一次性迁移脚本 migration_20261206_coupon_risk_preview.sql。t_coupon_usage 对 order_no 建唯一键作为退券幂等根基，并新增已过期但 ACTIVE 的种子券 EXPIRED20 方便验收。",
-          "refs": ["D-1", "D-2", "B-1", "AC-17"],
-          "file": "sql/init.sql",
-          "line": 31,
-          "hunks": [63, 64, 68],
-          "context": []
-        }
-      ],
-      "fileRoles": {
-        "order-common/src/main/java/com/company/common/rpc/PricingCalculateRequest.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
-        "order-common/src/main/java/com/company/common/rpc/PricingCalculateResponse.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
-        "order-common/src/main/java/com/company/common/rpc/RiskCheckRequest.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
-        "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java": { "role": "impact", "label": "存量Mapper", "defaultCollapsed": false },
-        "order-service/src/main/resources/mapper/OrderMapper.xml": { "role": "sql", "label": "聚合SQL", "defaultCollapsed": false },
-        "pricing-risk-service/src/main/resources/application.yml": { "role": "impact", "label": "风控配置", "defaultCollapsed": false },
-        "sql/init.sql": { "role": "sql", "label": "DDL/种子", "defaultCollapsed": false },
-        "sql/migration_20261206_coupon_risk_preview.sql": { "role": "sql", "label": "迁移脚本", "defaultCollapsed": false }
-      },
-      "hunks": [1, 2, 3, 6, 12, 39, 63, 64, 68]
-    },
-    {
-      "id": "group-coupon",
+      "id": "group-order-create",
       "kind": "feature",
-      "title": "优惠券限次/有效期/流水核销、单日风控与幂等退券",
+      "flowType": "sequence",
+      "title": "下单主链路：近 24h 风控 + 锁券限次核销 + 异常补偿",
+      "entryPoint": "POST /api/v1/orders → OrderService#createOrder",
       "risk": "high",
-      "description": "pricing-risk-service 全链路：单日风控 → FOR UPDATE 锁券与计数 → 核销写流水/dryRun 复用 → 按流水影响行数幂等退券。",
+      "description": "从下单入口一路向下：聚合近 24h 消费并前移生成 orderNo → 下游单日风控 → FOR UPDATE 锁券限次写流水 → 算价超时/扣库异常回补闭环。",
       "flow": [
-        { "label": "checkRisk 单日上限", "step": 1, "status": "modified" },
-        { "label": "Coupon/Usage 实体与SQL", "step": 2, "status": "new" },
-        { "label": "calculate 锁券+限次+dryRun", "step": 3, "status": "modified" },
-        { "label": "releaseCoupon 幂等退券", "step": 4, "status": "modified" },
-        { "label": "16条行为单测", "step": 5, "status": "new" }
+        { "label": "createOrder 聚合 & 单号前移", "step": 1, "status": "modified" },
+        { "label": "checkRisk 单日风控", "step": 2, "status": "modified" },
+        { "label": "calculate 锁券限次写流水", "step": 3, "status": "modified" },
+        { "label": "算价/扣库异常退券补偿", "step": 4, "status": "modified" }
       ],
       "steps": [
         {
-          "title": "单日累计消费风控（保留黑名单与单笔上限优先级）",
-          "narrative": "在黑名单与单笔上限校验之后追加单日累计判断：recent24hAmountCents 为 null 时按 0 兼容旧调用方，使用 Math.addExact 防长整型溢出，按原价叠加超过 maxDailyOrderCents 返回 DAILY_AMOUNT_LIMIT_EXCEEDED。",
-          "refs": ["D-4", "B-4", "AC-2", "AC-3"],
+          "title": "入口编排：近 24h 有效订单聚合与 orderNo 前移",
+          "narrative": "在调下游 RPC 前先生成真实 orderNo 统一流水与补偿单号，并用 COALESCE(SUM) 聚合近 24h 有效订单实付下传风控（对齐索引 idx_order_user_status）。",
+          "refs": ["D-3", "D-4", "AC-1"],
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "line": 89,
+          "hunks": [8, 11, 6, 12],
+          "context": [
+            {
+              "label": "未改动上下文：createOrder 前置幂等查重与商品/上架校验",
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "startLine": 59,
+              "endLine": 83
+            }
+          ]
+        },
+        {
+          "title": "跨服务风控：单日累计消费上限校验",
+          "narrative": "在既有黑名单与单笔上限之后追加单日校验：null 按 0 兼容老调用方，Math.addExact 防溢出，按原价叠加判定上限。",
+          "refs": ["D-4", "B-4"],
           "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
           "line": 61,
           "hunks": [33, 34],
@@ -460,91 +406,18 @@
           ]
         },
         {
-          "title": "实体字段与锁券行 / 流水计数 / 条件退券 SQL",
-          "narrative": "为根治并发超限与重复退券，新增 CouponUsage 流水实体与三条核心注解 SQL：selectByCodeForUpdate 串行化同一张券的核销，countConsumed 统计该用户有效核销次数，releaseByOrderNo 仅在 status='CONSUMED' 时置 RELEASED。",
-          "refs": ["D-1", "D-2", "B-1"],
-          "file": "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponUsageMapper.java",
-          "line": 14,
-          "hunks": [29, 66, 30, 67],
-          "context": []
-        },
-        {
-          "title": "核心核销事务：FOR UPDATE 锁券 + 有效期/限次 + dryRun 复用",
-          "narrative": "dryRun 走普通查询且零写库，真实核销先 FOR UPDATE 锁券行再校验有效期（!isAfter(now) 见 ID-3）与单用户次数；校验失败由私有 rejectCoupon 统一收敛（dryRun 返回结论、真实核销抛异常），彻底避免预览与下单两套逻辑漂移。",
-          "refs": ["D-2", "D-5", "B-1", "B-3", "ID-3", "AC-4", "AC-5", "AC-6", "AC-7", "AC-8", "AC-9", "AC-16"],
+          "title": "跨服务核销：FOR UPDATE 锁券 + 有效期/限次校验 + 写核销流水",
+          "narrative": "真实核销事务先锁 t_coupon 行串行化同券请求，校验有效期（见 ID-3）与单用户 CONSUMED 次数，再扣减余量并落 t_coupon_usage 流水。",
+          "refs": ["D-2", "ID-3", "B-1", "B-3"],
           "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
           "line": 97,
-          "hunks": [35, 37, 38],
+          "hunks": [35, 30, 67],
           "context": []
         },
         {
-          "title": "按流水影响行数幂等退券（彻底根治 remaining_count 多加）",
-          "narrative": "只有当 releaseByOrderNo 条件更新影响行数 > 0 时，才执行 couponMapper.releaseCoupon(+1)；重复退券、无流水或券码不匹配时影响行数为 0 直接短路返回。点开下方上下文可看到既有 cancelOrder 如何调用本接口。",
-          "refs": ["D-1", "B-2", "AC-10", "AC-11"],
-          "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
-          "line": 152,
-          "hunks": [36],
-          "context": [
-            {
-              "label": "未改动上下文：OrderService#cancelOrder 调用 releaseCouponSafely",
-              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
-              "startLine": 258,
-              "endLine": 275
-            }
-          ]
-        },
-        {
-          "title": "PricingRiskServiceTest 16 条行为单测（默认折叠为规格清单）",
-          "narrative": "覆盖单日风控 5 例、真实核销 4 例、dryRun 4 例、无券回归 1 例、幂等退券 2 例，所有拦截与 dryRun 分支均带 verify(never()) 无副作用断言。",
-          "refs": ["AC-2", "AC-3", "AC-4", "AC-5", "AC-6", "AC-7", "AC-8", "AC-9", "AC-10", "AC-11", "AC-16"],
-          "file": "pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java",
-          "line": 51,
-          "hunks": [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62],
-          "context": []
-        }
-      ],
-      "fileRoles": {
-        "pricing-risk-service/src/main/java/com/company/pricing/entity/Coupon.java": { "role": "dto", "label": "实体扩展", "defaultCollapsed": true },
-        "pricing-risk-service/src/main/java/com/company/pricing/entity/CouponUsage.java": { "role": "dto", "label": "新增实体", "defaultCollapsed": true },
-        "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponMapper.java": { "role": "sql", "label": "活锁SQL", "defaultCollapsed": false },
-        "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponUsageMapper.java": { "role": "sql", "label": "流水SQL", "defaultCollapsed": false },
-        "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java": { "role": "core", "label": "核心逻辑", "defaultCollapsed": false },
-        "pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
-      },
-      "hunks": [29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 66, 67]
-    },
-    {
-      "id": "group-order-create",
-      "kind": "feature",
-      "title": "下单链路：近 24h 风控聚合 + orderNo 前移与补偿闭环",
-      "risk": "high",
-      "description": "orderNo 前移使核销流水与四处补偿共用同一订单号；第 2 轮已补齐算价超时与扣库存异常补偿（F-1 修复点）。",
-      "flow": [
-        { "label": "近24h聚合 & orderNo前移", "step": 1, "status": "modified" },
-        { "label": "算价+扣库 异常补偿闭环", "step": 2, "status": "modified" },
-        { "label": "8条创建/补偿回归单测", "step": 3, "status": "new" }
-      ],
-      "steps": [
-        {
-          "title": "近 24h 消费聚合下传与 orderNo 前移生成",
-          "narrative": "把 generateOrderNo() 移到风控/算价 RPC 之前，保证下游写入的 t_coupon_usage.order_no 与后续任意失败分支的补偿退券、最终落库的 t_order.order_no 完全一致；同时通过 recentValidAmount 查近 24h 有效订单实付额传给风控。",
-          "refs": ["D-3", "D-4", "AC-1"],
-          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
-          "line": 89,
-          "hunks": [11, 8],
-          "context": [
-            {
-              "label": "未改动上下文：createOrder 前置幂等查重与商品上架校验",
-              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
-              "startLine": 59,
-              "endLine": 85
-            }
-          ]
-        },
-        {
-          "title": "算价与扣库存合并 try 段：四处失败路径全覆盖补偿（含 R1 P1 修复）",
-          "narrative": "第 1 轮发现算价读超时或扣库存抛运行时异常时，下游已扣券且写 CONSUMED 流水，但本地回滚无订单可取消导致用户额度被永久锁死。本轮将两步合并进 try 块：仅 RPC_CALL_FAILED 与 RuntimeException 按真实 orderNo 回补，确定性业务拒绝（券过期/超限）不误补（见 ID-1）。",
-          "refs": ["D-3", "ID-1", "AC-1"],
+          "title": "失败回滚闭环：算价超时 / 扣库存异常的全路径退券补偿（含 F-1 修复）",
+          "narrative": "算价读超时或扣库存异常时下游可能已提交核销，合并 try 块仅对 RPC_CALL_FAILED 与 RuntimeException 按真实 orderNo 回补（见 ID-1）。",
+          "refs": ["D-3", "ID-1"],
           "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
           "line": 119,
           "hunks": [9],
@@ -556,44 +429,43 @@
               "endLine": 58
             },
             {
-              "label": "未改动上下文：createOrder 落库失败补偿与 afterCommit 发 MQ",
+              "label": "未改动上下文：createOrder 落库异常补偿与 afterCommit 发 MQ",
               "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
               "startLine": 150,
               "endLine": 159
             }
           ]
-        },
-        {
-          "title": "创建与补偿回归单测（8 条，含 R1 新增 3 条补偿回归用例）",
-          "narrative": "用 ArgumentCaptor 锁定算价、落库与四处补偿全部传入同一个真实 orderNo，并验证 COUPON_INVALID 确定性拒绝时绝不触发 releaseCouponSafely。",
-          "refs": ["AC-1"],
-          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
-          "line": 168,
-          "hunks": [14, 15, 16, 17, 18, 19, 27, 28],
-          "context": []
         }
       ],
       "fileRoles": {
-        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "核心逻辑", "defaultCollapsed": false },
-        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "上游编排", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java": { "role": "sql", "label": "聚合Mapper", "defaultCollapsed": false },
+        "order-service/src/main/resources/mapper/OrderMapper.xml": { "role": "sql", "label": "聚合SQL", "defaultCollapsed": false },
+        "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java": { "role": "core", "label": "下游风控/核销", "defaultCollapsed": false },
+        "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponMapper.java": { "role": "sql", "label": "行锁SQL", "defaultCollapsed": false },
+        "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponUsageMapper.java": { "role": "sql", "label": "流水SQL", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true },
+        "pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
       },
-      "hunks": [7, 8, 9, 11, 13, 14, 15, 16, 17, 18, 19, 27, 28]
+      "hunks": [6, 7, 8, 9, 11, 12, 30, 31, 32, 33, 34, 35, 67, 13, 14, 15, 16, 17, 18, 19, 27, 28, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 55, 59, 60, 62]
     },
     {
       "id": "group-preview",
       "kind": "feature",
-      "title": "下单试算预览（POST /api/v1/orders/preview）",
+      "flowType": "sequence",
+      "title": "下单试算预览：无事务只读编排 + dryRun=true",
+      "entryPoint": "POST /api/v1/orders/preview → OrderController#previewOrder",
       "risk": "medium",
-      "description": "无事务只读编排：数量/商品/库存快照校验 → 近24h聚合 → 风控 → dryRun=true 算价 → 组装 HTTP 200 结论，全程零写。",
+      "description": "从新增预览接口一路向下：Controller 路由与 DTO → previewOrder 只读编排 → 下游 dryRun=true 零写试算与结论分流。",
       "flow": [
         { "label": "POST /preview 路由 & DTO", "step": 1, "status": "new" },
-        { "label": "OrderService#previewOrder 只读编排", "step": 2, "status": "new" },
-        { "label": "7条预览零副作用单测", "step": 3, "status": "new" }
+        { "label": "previewOrder 只读编排", "step": 2, "status": "new" },
+        { "label": "下游 dryRun=true 结论分流", "step": 3, "status": "new" }
       ],
       "steps": [
         {
-          "title": "新增预览路由与响应 DTO（复用登录态与 CreateOrderRequest）",
-          "narrative": "挂载在既有 /api/v1/orders 路径下自动受 AuthInterceptor 鉴权保护，复用 CreateOrderRequest 的 @Valid 校验；返回精简 OrderPreviewResponse，承载预估金额、风控与券结论。",
+          "title": "HTTP 入口：新增预览路由与响应 DTO",
+          "narrative": "挂在 /api/v1/orders 下自动复用 AuthInterceptor 鉴权与 CreateOrderRequest 的 @Valid 校验，返回精简预览响应。",
           "refs": ["D-5", "AC-12"],
           "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java",
           "line": 44,
@@ -608,31 +480,141 @@
           ]
         },
         {
-          "title": "无事务只读编排：风控拒/券不可用回 200，商品/库存异常抛 BizException",
-          "narrative": "不加 @Transactional 且绝不调用 deductStock/insert/releaseCoupon/publishAfterCommit；先做商品/数量/库存快照拦截（不触发多余 RPC），再依次调只读风控与 dryRun=true 算价，并对旧版 null couponValid 兜底为 true（见 ID-2）。",
-          "refs": ["D-5", "ID-2", "ID-4", "AC-12", "AC-13", "AC-14", "AC-15"],
+          "title": "服务编排：无事务只读校验与风控/试算串联",
+          "narrative": "不加 @Transactional 且全程零写；先做商品/库存快照拦截省去无效 RPC，再调风控与 dryRun=true 算价，并对旧版 null couponValid 兜底为 true（见 ID-2）。",
+          "refs": ["D-5", "ID-2", "ID-4"],
           "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
           "line": 162,
           "hunks": [10],
           "context": []
         },
         {
-          "title": "预览 7 条零副作用单元测试（默认折叠为规格清单）",
-          "narrative": "分别验证正常试算、风控拒绝 200、券不可用 200 及 4 类前置拦截（数量超限/商品不存在/下架/库存不足），全量用例以 verify(never()) 锁定零写库、零发 MQ、前置拦截零 RPC。",
-          "refs": ["AC-12", "AC-13", "AC-14", "AC-15"],
-          "file": "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java",
-          "line": 515,
-          "hunks": [20, 21, 22, 23, 24, 25, 26],
-          "context": []
+          "title": "下游试算分流：dryRun=true 零锁零写与 rejectCoupon 返回 200 结论",
+          "narrative": "与真实核销共用一套有效期/限次校验规则防口径漂移：dryRun 下不锁行、不扣减、不写流水，券不可用时由 rejectCoupon 返回 couponValid=false 结论而非抛异常。",
+          "refs": ["D-5", "AC-8", "AC-9"],
+          "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
+          "line": 166,
+          "hunks": [37, 38],
+          "context": [
+            {
+              "label": "跨链路对照：PricingRiskService#calculateAndConsumeCoupon 中的 dryRun=true 只读分支（主体 Diff 见 01 下单主链路）",
+              "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
+              "startLine": 92,
+              "endLine": 125
+            }
+          ]
         }
       ],
       "fileRoles": {
         "order-service/src/main/java/com/company/orderhub/controller/OrderController.java": { "role": "entry", "label": "入口路由", "defaultCollapsed": false },
         "order-service/src/main/java/com/company/orderhub/dto/OrderPreviewResponse.java": { "role": "dto", "label": "响应DTO", "defaultCollapsed": false },
         "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "只读编排", "defaultCollapsed": false },
-        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+        "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java": { "role": "core", "label": "下游试算分流", "defaultCollapsed": false },
+        "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true },
+        "pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
       },
-      "hunks": [4, 5, 10, 65, 20, 21, 22, 23, 24, 25, 26]
+      "hunks": [4, 5, 10, 37, 38, 65, 20, 21, 22, 23, 24, 25, 26, 51, 52, 53, 54, 58, 61]
+    },
+    {
+      "id": "group-refund-release",
+      "kind": "feature",
+      "flowType": "sequence",
+      "title": "取消订单与失败补偿：按流水幂等退券",
+      "entryPoint": "OrderService#cancelOrder / 下单异常补偿 → PricingRiskService#releaseCoupon",
+      "risk": "high",
+      "description": "取消订单与下单异常补偿共用同一退券入口，仅当 t_coupon_usage 状态从 CONSUMED 原子翻转为 RELEASED（影响行数=1）时才回补余量。",
+      "flow": [
+        { "label": "releaseCoupon 按流水条件回补", "step": 1, "status": "modified" }
+      ],
+      "steps": [
+        {
+          "title": "退券幂等闸门：以 t_coupon_usage 影响行数决定是否回补 remaining_count",
+          "narrative": "仅当 releaseByOrderNo 影响行数 > 0 时才执行 remaining_count + 1；重复退券、历史无流水订单或券码不匹配直接短路防多加（见 B-2）。",
+          "refs": ["D-1", "B-2", "AC-10", "AC-11"],
+          "file": "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java",
+          "line": 149,
+          "hunks": [36],
+          "context": [
+            {
+              "label": "上游触发点 1：OrderService#cancelOrder 取消订单调用 releaseCouponSafely",
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "startLine": 258,
+              "endLine": 275
+            },
+            {
+              "label": "上游触发点 2：PricingRiskRpcGateway#releaseCouponSafely（空券码短路与异常隔离）",
+              "file": "order-service/src/main/java/com/company/orderhub/client/PricingRiskRpcGateway.java",
+              "startLine": 46,
+              "endLine": 58
+            },
+            {
+              "label": "底层 SQL 落点：CouponUsageMapper#releaseByOrderNo（仅更新 status='CONSUMED' 保证幂等）",
+              "file": "pricing-risk-service/src/main/java/com/company/pricing/mapper/CouponUsageMapper.java",
+              "startLine": 1,
+              "endLine": 16
+            }
+          ]
+        }
+      ],
+      "fileRoles": {
+        "pricing-risk-service/src/main/java/com/company/pricing/service/PricingRiskService.java": { "role": "core", "label": "幂等退券", "defaultCollapsed": false },
+        "pricing-risk-service/src/test/java/com/company/pricing/service/PricingRiskServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
+      },
+      "hunks": [36, 56, 57]
+    },
+    {
+      "id": "group-foundation",
+      "kind": "foundation",
+      "flowType": "parallel",
+      "title": "底座与契约附录：共享 RPC DTO、实体配置与 DDL",
+      "entryPoint": "按需查阅（读完上面 3 条业务链路后，再核对字段定义与迁移脚本即可）",
+      "risk": "medium",
+      "description": "支撑上述业务链路的底层数据结构与配置变更：跨服务 RPC 可空字段、实体类字段、单日风控配置、新库 DDL 与存量迁移脚本。",
+      "flow": [
+        { "label": "RPC DTO (+5可空字段)", "step": 1, "status": "modified" },
+        { "label": "优惠券实体 & 风控配置", "step": 2, "status": "modified" },
+        { "label": "表结构 DDL & 存量迁移", "step": 3, "status": "new" }
+      ],
+      "steps": [
+        {
+          "title": "跨服务 RPC 契约扩展（5 个可空字段）",
+          "narrative": "保持微服务单向依赖，全部新能力通过既有 RPC DTO 扩展可空字段传递，避免破坏老签名（灰度窗口注意 B-3）。",
+          "refs": ["D-3", "D-4", "B-3"],
+          "file": "order-common/src/main/java/com/company/common/rpc/PricingCalculateRequest.java",
+          "line": 28,
+          "hunks": [1, 2, 3],
+          "context": []
+        },
+        {
+          "title": "优惠券实体字段与单日风控配置项",
+          "narrative": "Coupon 新增 perUserLimit / expiresAt，新增 CouponUsage 流水实体，单日风控上限抽至 application.yml 便于按环境覆写。",
+          "refs": ["D-1", "D-2", "D-4"],
+          "file": "pricing-risk-service/src/main/java/com/company/pricing/entity/Coupon.java",
+          "line": 20,
+          "hunks": [29, 66, 39],
+          "context": []
+        },
+        {
+          "title": "表结构升级（init.sql 新库 + migration 存量库脚本）",
+          "narrative": "init.sql 不会给存量库补列，因此配套一次性迁移脚本；t_coupon_usage 以 order_no 唯一键作为退券幂等事实源。",
+          "refs": ["D-1", "D-2", "AC-17"],
+          "file": "sql/init.sql",
+          "line": 31,
+          "hunks": [63, 64, 68],
+          "context": []
+        }
+      ],
+      "fileRoles": {
+        "order-common/src/main/java/com/company/common/rpc/PricingCalculateRequest.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
+        "order-common/src/main/java/com/company/common/rpc/PricingCalculateResponse.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
+        "order-common/src/main/java/com/company/common/rpc/RiskCheckRequest.java": { "role": "impact", "label": "存量契约", "defaultCollapsed": false },
+        "pricing-risk-service/src/main/java/com/company/pricing/entity/Coupon.java": { "role": "dto", "label": "实体扩展", "defaultCollapsed": true },
+        "pricing-risk-service/src/main/java/com/company/pricing/entity/CouponUsage.java": { "role": "dto", "label": "新增实体", "defaultCollapsed": true },
+        "pricing-risk-service/src/main/resources/application.yml": { "role": "impact", "label": "风控配置", "defaultCollapsed": false },
+        "sql/init.sql": { "role": "sql", "label": "DDL/种子", "defaultCollapsed": false },
+        "sql/migration_20261206_coupon_risk_preview.sql": { "role": "sql", "label": "迁移脚本", "defaultCollapsed": false }
+      },
+      "hunks": [1, 2, 3, 29, 39, 63, 64, 66, 68]
     }
   ],
   "findings": [

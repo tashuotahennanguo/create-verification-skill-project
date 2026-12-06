@@ -124,38 +124,57 @@
     {
       "id": "group-order-create",
       "kind": "feature",
-      "title": "下单链路：近 24h 风控聚合 + orderNo 前移与补偿闭环",
+      "flowType": "sequence",
+      "title": "下单主链路：近 24h 风控 + 锁券限次核销 + 异常补偿",
+      "entryPoint": "POST /api/v1/orders → OrderService#createOrder",
       "risk": "high",
-      "description": "按执行顺序串讲下单链路的新增风控聚合、orderNo 前移与四处补偿闭环。",
+      "description": "从下单入口出发，自顶向下串联近 24h 聚合、单日风控、FOR UPDATE 核销与失败补偿闭环。",
       "flow": [
-        { "label": "近24h聚合", "step": 1, "status": "new" },
-        { "label": "orderNo前移", "step": 2, "status": "modified" },
-        { "label": "算价+扣库异常补偿", "step": 3, "status": "modified" },
-        { "label": "8条创建链路单测", "step": 4, "status": "new" }
+        { "label": "createOrder 聚合 & 单号前移", "step": 1, "status": "modified" },
+        { "label": "checkRisk 单日风控", "step": 2, "status": "modified" },
+        { "label": "FOR UPDATE 锁券核销", "step": 3, "status": "modified" },
+        { "label": "算价/扣库异常补偿", "step": 4, "status": "modified" }
       ],
       "steps": [
         {
-          "title": "近 24 小时有效订单实付金额聚合",
-          "narrative": "风控服务不跨库读订单表，因此在 order-service 侧通过私有辅助方法聚合近 24h PENDING_PAYMENT/PAID 实付金额，再随 RiskCheckRequest 下传。",
-          "refs": ["D-4", "AC-1"],
-          "hunks": [11, 8],
+          "title": "入口编排：近 24h 消费聚合与 orderNo 前移",
+          "narrative": "提前生成 orderNo 使核销流水、失败补偿与落库订单共用同一单号，同时聚合近 24h 有效订单实付下传风控。",
+          "refs": ["D-3", "D-4"],
+          "hunks": [8, 11, 6, 12],
           "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
-          "line": 87,
+          "line": 89,
           "context": [
             {
-              "label": "未改动上下文：PricingRiskRpcGateway#releaseCouponSafely（补偿网关如何短路空券码与吞异常）",
-              "file": "order-service/src/main/java/com/company/orderhub/client/PricingRiskRpcGateway.java",
-              "startLine": 46,
-              "endLine": 58
+              "label": "未改动上下文：createOrder 前置幂等查重与商品校验",
+              "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+              "startLine": 59,
+              "endLine": 83
             }
           ]
         }
       ],
       "fileRoles": {
-        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "核心逻辑", "defaultCollapsed": false },
+        "order-service/src/main/java/com/company/orderhub/service/OrderService.java": { "role": "core", "label": "入口编排", "defaultCollapsed": false },
         "order-service/src/test/java/com/company/orderhub/service/OrderServiceTest.java": { "role": "test", "label": "单元测试", "defaultCollapsed": true }
       },
-      "hunks": [7, 8, 9, 11, 13, 14, 15, 16, 17, 18, 19, 27, 28]
+      "hunks": [6, 7, 8, 9, 11, 12, 13, 14]
+    },
+    {
+      "id": "group-foundation",
+      "kind": "foundation",
+      "flowType": "parallel",
+      "title": "底座与契约附录：共享 RPC DTO、实体配置与 DDL",
+      "entryPoint": "按需查阅（读完业务主链路后再核对字段与迁移脚本）",
+      "risk": "medium",
+      "description": "跨服务可空字段扩展、实体字段、风控配置与新/存量库 DDL 脚本。",
+      "flow": [
+        { "label": "RPC DTO 扩展", "step": 1, "status": "modified" },
+        { "label": "实体与风控配置", "step": 2, "status": "modified" },
+        { "label": "DDL & 存量迁移", "step": 3, "status": "new" }
+      ],
+      "steps": [],
+      "fileRoles": {},
+      "hunks": [1, 2, 3, 63, 68]
     }
   ],
   "findings": [
@@ -176,12 +195,15 @@
 }
 ```
 
-## v3 关键字段说明
+## v3 关键字段说明与精炼约束
 
-- **`behaviorChanges[]` / `decisions[]` / `implicitDecisions[]`**：贯穿 `design.md` 与 `ai/impl-summary.md` 的核心追溯与决策数据；首页“需要你决定的事”与“设计决策落地核对”直接消费这些字段。
-- **`architectureGraph`**：可选；传入 `nodes` (`col`, `row`, `status`: `new|modified|reuse`, `groupId`, `step`) 与 `edges` (`from`, `to`, `label`)，脚本渲染为可点击离线 SVG 全景调用图；若省略则脚本自动从 `groups` + `flow` 推导。
-- **`groups[].steps[]`**：Walkthrough 导读步骤数组。`narrative` 限 1~3 句只写 **Why**；`context[]` 仅传文件路径与起止行号，由脚本实读仓库源码（绝不手抄代码）；`hunks[]` 列出该步骤关联的 `diff-index.txt` 编号。
-- **`groups[].flow[]`**：推荐对象数组 `{ label, step, status }`（兼容旧版纯字符串数组），支持顶部 sticky 导览条点击跳转与当前步高亮。
-- **`impactAnalysis[].symbol`**：传精确 Java 类名/方法名/表名，脚本自动运行 `git grep -n` 附带全仓真实调用点列表（生产/测试分离）。
-- **`findings[].fixedInLoop` + `fixedInRound` + `fixNote`**：保留前序回环已修好的问题，页面以“已在上轮修复”可展开条呈现，方便人工抽查修复质量。
+- **`summary`**：限 1~2 句（≤ 80 字），概括核心机制变化与回环结论，不罗列接口/文件名清单。
+- **`behaviorChanges[]` / `decisions[]` / `implicitDecisions[]`**：贯穿 `design.md` 与 `ai/impl-summary.md` 的核心追溯与决策数据；`behaviorChanges[].needsAck` 仅在确实影响存量用户/灰度/老数据时设 `true`，常规增强设 `false`（自动折叠）。
+- **`focusPoints[]`（可选，推荐留空 `[]`）**：为杜绝信息重复，凡已在 `findings`、`implicitDecisions` 或 `behaviorChanges` 写清的事项，**严禁再重复填入 `focusPoints`**；留空即可。
+- **`architectureGraph`**：可选；传入 `nodes` (`col`, `row`, `status`: `new|modified|reuse`, `groupId`, `step`) 与 `edges` (`from`, `to`, `label`)，脚本会同时在 `cr-review.html` 渲染可点击离线 SVG 全景图、在 `cr-brief.md` 渲染 Mermaid `flowchart LR`；若省略则脚本自动推导。
+- **`groups[]` 分组与排序规则**：按**端到端业务场景**分组（核心高风险主链路排 `01, 02...`），**禁止按微服务模块或文件类型硬拆**；共享 DTO / 实体字段 / 配置 / DDL 归入**最后一个底座组**（`kind: "foundation"`，`flowType: "parallel"`）。每组填写 `entryPoint` 指明触发入口或按需查阅说明。
+- **`groups[].steps[]`**：Walkthrough 导读步骤数组，**必须遵循 Top-Down 自顶向下调用顺序（入口 → 编排 → 跨服务/核心逻辑 → SQL 落点 → 异常补偿），严禁把 DTO/DDL 放第一步、严禁把单元测试写成独立步骤**（测试 Hunk 归入所属业务组的 `group.hunks` 即可，脚本会自动收纳到组底折叠测试区）。`narrative` 限 1~2 句（≤ 70 字）只写 **Why**；`refs` 仅填最核心的 2~4 个编号；跨场景共享方法通过 `context[]` 实读核心分支行（仅传路径与起止行号）。
+- **`groups[].flowType` 与 `flow[]`**：`flowType` 为 `"sequence"`（业务调用链路，默认渲染 `→` 箭头）或 `"parallel"`（底座/并列目录，渲染 `·` 分隔，绝不误导成调用链）；`flow[]` 为对象数组 `{ label, step, status }`（仅含生产步骤，不含单测节点）。
+- **`impactAnalysis[].symbol` & `risk`**：传精确 Java 类名/方法名/表名，脚本自动运行 `git grep -n` 附带全仓真实调用点列表；`high`/`medium` 风险组件置顶展示，`low` 风险向后兼容组件自动折叠。
+- **`findings[].fixedInLoop` + `fixedInRound` + `fixNote`**：保留前序回环已修好的问题，收纳在「验证底账」页供抽查，不干扰首页未决清单。
 - **`failureModes[].tests` / `acMatrix[].test` / `decisions[].tests`**：写精确 `TestClass#testMethod` 名称，脚本自动与 `target/surefire-reports/TEST-*.xml` 比对并标示 `🔒 脚本核验` 或 `🤖 AI 声明`。

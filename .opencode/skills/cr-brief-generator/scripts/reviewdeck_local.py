@@ -2221,9 +2221,11 @@ def normalize_groups_and_verify_coverage(
                         "line": 0,
                     })
 
-        # 归一化 Walkthrough steps，并实读未改动上下游上下文代码
+        # 归一化 Walkthrough steps（自动剥离纯单测步骤，避免单测打断业务阅读心流），并实读未改动上下游上下文代码
         norm_steps: List[Dict[str, Any]] = []
-        for s_idx, st in enumerate((g.get("steps") or []), start=1):
+        step_remap: Dict[int, int] = {}
+        prod_step_seq = 0
+        for raw_s_idx, st in enumerate((g.get("steps") or []), start=1):
             if not isinstance(st, dict):
                 continue
             step_hunks: List[int] = []
@@ -2234,39 +2236,76 @@ def normalize_groups_and_verify_coverage(
                     continue
                 if hid in hunk_map and hid not in step_hunks:
                     step_hunks.append(hid)
+            st_file = normalize_rel_path(str(st.get("file") or ""))
+            prod_hunks_in_step = [hid for hid in step_hunks if not is_test_path(hunk_map[hid].get("file", ""))]
+            # 若该步骤只包含测试文件 Hunk（或无 Hunk 且指向测试文件），则从业务 Walkthrough 剥离到组底测试区
+            if step_hunks and not prod_hunks_in_step:
+                continue
+            if not step_hunks and is_test_path(st_file):
+                continue
+
+            prod_step_seq += 1
+            step_remap[raw_s_idx] = prod_step_seq
             ctx_list = [
                 read_context_snippet(repo, c)
                 for c in (st.get("context") or [])
                 if isinstance(c, dict)
             ]
             norm_steps.append({
-                "index": s_idx,
-                "title": str(st.get("title") or f"步骤 {s_idx}").strip(),
+                "index": prod_step_seq,
+                "title": str(st.get("title") or f"步骤 {prod_step_seq}").strip(),
                 "narrative": str(st.get("narrative") or "").strip(),
                 "refs": [str(r).strip() for r in (st.get("refs") or []) if str(r).strip()],
-                "file": normalize_rel_path(str(st.get("file") or "")),
+                "file": st_file,
                 "line": int(st.get("line") or 0),
-                "hunkIds": step_hunks,
+                "hunkIds": prod_hunks_in_step,
                 "context": ctx_list,
             })
 
+        # 同步过滤掉指向被剥离纯单测步骤的 flow 节点，并重映射 step 编号
+        filtered_flow: List[Dict[str, Any]] = []
+        for fl in norm_flow:
+            orig_st = fl.get("step")
+            if orig_st is not None and (g.get("steps") or []):
+                if orig_st not in step_remap:
+                    continue
+                fl = {**fl, "step": step_remap[orig_st]}
+            elif any(tok in fl["label"] for tok in ("单测", "单元测试", "回归单测")) and orig_st is None:
+                continue
+            filtered_flow.append(fl)
+
+        prod_hunk_ids = [hid for hid in resolved_ids if not is_test_path(hunk_map[hid].get("file", ""))]
+        test_hunk_ids = [hid for hid in resolved_ids if is_test_path(hunk_map[hid].get("file", ""))]
+        norm_kind = str(g.get("kind", "feature")).lower()
+        raw_flow_type = str(g.get("flowType") or "").strip().lower()
+        if raw_flow_type in ("sequence", "parallel"):
+            flow_type = raw_flow_type
+        else:
+            flow_type = "parallel" if norm_kind in ("foundation", "shared", "impact") else "sequence"
+
         normalized_groups.append({
             "id": g.get("id") or f"group-{idx}",
-            "kind": str(g.get("kind", "feature")).lower(),
+            "kind": norm_kind,
+            "flowType": flow_type,
+            "entryPoint": str(g.get("entryPoint") or "").strip(),
             "title": clean_title,
             "risk": str(g.get("risk", "medium")).lower(),
             "description": g.get("description") or "",
-            "flow": norm_flow,
+            "flow": filtered_flow,
             "steps": norm_steps,
             "fileRoles": norm_roles,
             "hunkIds": resolved_ids,
+            "prodHunkIds": prod_hunk_ids,
+            "testHunkIds": test_hunk_ids,
         })
 
     uncovered = [hid for hid in all_hunk_ids if hid not in assigned]
     if uncovered:
         normalized_groups.append({
             "id": "group-uncovered-fallback",
-            "kind": "shared",
+            "kind": "foundation",
+            "flowType": "parallel",
+            "entryPoint": "脚本自动兜底补充",
             "title": "其他未分组变更（脚本自动兜底）",
             "risk": "medium",
             "description": "以下变更未在评审分组 JSON 中显式归类，已由确定性脚本自动补全展示，确保 100% 变更均被审阅。",
@@ -2274,6 +2313,8 @@ def normalize_groups_and_verify_coverage(
             "steps": [],
             "fileRoles": {},
             "hunkIds": uncovered,
+            "prodHunkIds": [hid for hid in uncovered if not is_test_path(hunk_map[hid].get("file", ""))],
+            "testHunkIds": [hid for hid in uncovered if is_test_path(hunk_map[hid].get("file", ""))],
         })
 
     return normalized_groups, uncovered
@@ -2318,192 +2359,344 @@ def build_default_architecture_graph(groups: List[Dict[str, Any]]) -> Dict[str, 
     return {"nodes": nodes, "edges": edges}
 
 
+def _render_mermaid_architecture(graph: Dict[str, Any]) -> List[str]:
+    """从 architectureGraph 确定性生成高可读 Mermaid flowchart LR，免去手绘漂移。"""
+    nodes = graph.get("nodes") or []
+    edges = graph.get("edges") or []
+    if not nodes:
+        return []
+
+    def safe_id(raw: str) -> str:
+        s = re.sub(r"[^A-Za-z0-9_]", "_", str(raw or "n"))
+        return s if s and s[0].isalpha() else f"n_{s}"
+
+    def clean_label(s: str) -> str:
+        return str(s or "").replace('"', "'").replace("\n", " ").strip()
+
+    lines: List[str] = ["```mermaid", "flowchart LR"]
+    id_map: Dict[str, str] = {}
+    new_ids: List[str] = []
+    mod_ids: List[str] = []
+    reuse_ids: List[str] = []
+
+    for idx, nd in enumerate(nodes, 1):
+        orig = str(nd.get("id") or f"node_{idx}")
+        mid = safe_id(orig)
+        id_map[orig] = mid
+        st = str(nd.get("status") or "modified").lower()
+        tag = "[新增]" if st == "new" else ("[复用]" if st == "reuse" else "[修改]")
+        lbl = clean_label(nd.get("label") or orig)
+        sub = clean_label(nd.get("sub") or "")
+        text = f"{tag} {lbl}" + (f" · {sub}" if sub else "")
+        lines.append(f'    {mid}["{text}"]')
+        if st == "new":
+            new_ids.append(mid)
+        elif st == "reuse":
+            reuse_ids.append(mid)
+        else:
+            mod_ids.append(mid)
+
+    for e in edges:
+        src = id_map.get(str(e.get("from") or ""))
+        dst = id_map.get(str(e.get("to") or ""))
+        if not src or not dst:
+            continue
+        elbl = clean_label(e.get("label") or "")
+        if elbl:
+            lines.append(f'    {src} -->|"{elbl}"| {dst}')
+        else:
+            lines.append(f"    {src} --> {dst}")
+
+    lines.append("    classDef newNode fill:#dafbe1,stroke:#1a7f37,color:#1f2328")
+    lines.append("    classDef modNode fill:#fff8c5,stroke:#9a6700,color:#1f2328")
+    lines.append("    classDef reuseNode fill:#f1f5f9,stroke:#6e7781,stroke-dasharray:4 3,color:#59636e")
+    if new_ids:
+        lines.append(f"    class {','.join(new_ids)} newNode")
+    if mod_ids:
+        lines.append(f"    class {','.join(mod_ids)} modNode")
+    if reuse_ids:
+        lines.append(f"    class {','.join(reuse_ids)} reuseNode")
+    lines.append("```")
+    return lines
+
+
+def _md_cell(text: Any) -> str:
+    return str(text or "—").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip() or "—"
+
+
 def render_cr_brief_md(payload: Dict[str, Any]) -> str:
-    """确定性生成 cr-brief.md，与 cr-review.html 共享同一份经核验的 payload，杜绝双份漂移。"""
+    """确定性生成极简高可读 cr-brief.md：2~3 分钟通读正文 + 完整底账折叠进 <details>。"""
     m = payload["meta"]
     st = payload["stats"]
     sf = m.get("surefire") or {}
-    lines: List[str] = []
-
-    lines.append(f"# CR 导读卡：{m['title']}")
-    lines.append("")
-    lines.append(
-        f"> **变更目录**：`{m['changeDir'] or '-'}` ｜ **基线**：`{m.get('baseCommit', 'HEAD')} → {m.get('headCommit', 'HEAD')}` "
-        f"｜ **轮次**：第 `{m['round']}` 轮 ｜ **评审结论**：`{m['verdict']}`"
-    )
-    lines.append("")
-    lines.append("---")
-    lines.append("")
-
-    # 1. 一页结论
-    lines.append("## 1. 一页结论（TL;DR）")
-    lines.append("")
-    lines.append(f"- **改动概要**：{m.get('summary') or '—'}")
-    sf_text = (
-        f"🔒 Surefire 实测 `{sf['passed']}/{sf['total']}` 通过（失败 {sf['failures']} / 错误 {sf['errors']}，耗时 {sf['totalTimeSec']}s）"
-        if sf.get("found") else f"🤖 {m.get('gates', {}).get('tests', '未发现 Surefire XML')}"
-    )
-    lines.append(
-        f"- **门禁实证**：编译 `{m.get('gates', {}).get('compile', '✅')}` ｜ 单测 {sf_text} ｜ "
-        f"Diff `{st.get('files', 0)} 文件 (+{st.get('additions', 0)} / -{st.get('deletions', 0)})`"
-    )
+    files = payload.get("files") or []
+    impacts = payload.get("impactAnalysis") or []
+    fms = payload.get("failureModes") or []
+    decs = payload.get("decisions") or []
+    imp_dec = payload.get("implicitDecisions") or []
+    bcs = payload.get("behaviorChanges") or []
+    ac_list = payload.get("acMatrix") or []
+    rule_list = payload.get("ruleLedger") or []
     active_f = [c for c in payload["aiComments"] if not c["fixedInLoop"]]
     fixed_f = [c for c in payload["aiComments"] if c["fixedInLoop"]]
+
     p0 = sum(1 for c in active_f if c["severity"] == "P0")
     p1 = sum(1 for c in active_f if c["severity"] == "P1")
     p2 = sum(1 for c in active_f if c["severity"] == "P2")
-    lines.append(f"- **评审统计**：未决 `P0:{p0} / P1:{p1} / P2:{p2}`（前序回环已修复 `{len(fixed_f)}` 项）")
-    lines.append(f"- **去 AI 味审计**：{m.get('slopAudit') or '通过'}")
-    lines.append("")
-    lines.append("---")
-    lines.append("")
 
-    # 2. 需要你决定的事
-    lines.append("## 2. 需要你决定的事（Action Required）")
-    lines.append("")
-    if active_f:
-        lines.append("### 2.1 未决 AI 审查发现")
-        for c in active_f:
-            loc = f"`{c['file']}:L{c['line']}`" if c["file"] else ""
-            lines.append(f"- **[{c['severity']}] {c['id']} — {c['title']}**（{loc}，规则：`{c['ruleRef'] or '-'}`）")
-            if c["reason"]:
-                lines.append(f"  - 依据：{c['reason']}")
-            if c["suggestion"]:
-                lines.append(f"  - 建议：{c['suggestion']}")
-        lines.append("")
+    # 确定性估算审查难度与预计耗时（仅统计生产代码净变更行）
+    prod_files = [f for f in files if not is_test_path(f.get("path", ""))]
+    test_files = [f for f in files if is_test_path(f.get("path", ""))]
+    prod_lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in prod_files)
+    high_med_impacts = [im for im in impacts if str(im.get("risk", "low")).lower() in ("high", "medium")]
+    low_impacts = [im for im in impacts if im not in high_med_impacts]
+    has_sql_change = any(normalize_rel_path(f.get("path", "")).lower().endswith(".sql") for f in prod_files)
+
+    if prod_lines <= 120 and not any(str(im.get("risk", "")).lower() == "high" for im in impacts):
+        diff_level = "🟢 低（约 2 分钟）"
+    elif prod_lines <= 420:
+        diff_level = "🟡 中（约 5 分钟）"
     else:
-        lines.append("- **未决 AI 审查发现**：无。")
-        lines.append("")
+        diff_level = "🔴 高（约 8 分钟）"
 
-    imp_dec = payload.get("implicitDecisions") or []
-    if imp_dec:
-        lines.append("### 2.2 Coder 实现期隐式决策（Spec 未写死、由 AI 自行拍板）")
-        lines.append("| 编号 | 位置 | AI 决定 | 理由 | 备选方案 |")
-        lines.append("| :--- | :--- | :--- | :--- | :--- |")
-        for d in imp_dec:
-            loc = f"`{Path(d['file']).name}:L{d['line']}`" if d.get("file") else "-"
-            lines.append(f"| `{d['id']}` | {loc} | {d['decision']} | {d['why']} | {d.get('alternatives') or '—'} |")
-        lines.append("")
+    # 识别异常与待 /verify 项（Exception-First）
+    ac_verified = sum(1 for a in ac_list if a.get("evidenceLevel") == "verified")
+    ac_gaps = [a for a in ac_list if a.get("evidenceLevel") != "verified"]
+    fm_verified = sum(1 for f in fms if f.get("evidenceLevel") == "verified")
+    fm_gaps = [f for f in fms if f.get("evidenceLevel") != "verified"]
+    rule_fails = [r for r in rule_list if "❌" in str(r.get("status", "")) or "违规" in str(r.get("status", ""))]
 
-    bcs = payload.get("behaviorChanges") or []
-    if bcs:
-        lines.append("### 2.3 存量行为变化确认（Before → After）")
-        lines.append("| 编号 | 场景 | 改造前 | 改造后 | 影响对象 |")
-        lines.append("| :--- | :--- | :--- | :--- | :--- |")
-        for b in bcs:
-            lines.append(f"| `{b['id']}` | {b['scenario']} | {b['before']} | {b['after']} | {b['who']} |")
-        lines.append("")
+    alerts: List[str] = []
+    if p0 or p1:
+        alerts.append(f"存在未决阻断项 P0:{p0} / P1:{p1}")
+    if high_med_impacts:
+        alerts.append(f"触及 {len(high_med_impacts)} 处中高风险存量组件")
+    if has_sql_change:
+        alerts.append("含 DB 表结构/迁移脚本")
+    unverified_cnt = len(ac_gaps) + len(fm_gaps)
+    if unverified_cnt:
+        alerts.append(f"{unverified_cnt} 项待 `/verify` 或未单测实证")
+    if m.get("brokenAnchorsCount"):
+        alerts.append(f"{m['brokenAnchorsCount']} 处行号锚点异常")
+    alert_text = "⚠️ " + " · ".join(alerts) if alerts else "✅ 无高危变更与阻断风险"
 
-    fps = payload.get("focusPoints") or []
-    if fps:
-        lines.append("### 2.4 重点人工复核清单（Focus Points）")
-        for idx, fp in enumerate(fps, 1):
-            loc = f"`{Path(fp['file']).name}:L{fp['line']}`" if fp.get("file") else ""
-            lines.append(f"{idx}. **{loc} {fp.get('topic', '')}**：{fp.get('reason', '')}")
-        lines.append("")
+    sf_text = (
+        f"🔒 Surefire `{sf['passed']}/{sf['total']}` 通过（{sf['totalTimeSec']}s）"
+        if sf.get("found") else f"🤖 {m.get('gates', {}).get('tests', '未发现 XML')}"
+    )
+    base_str = (
+        f"{m.get('baseCommit', 'HEAD')} → {m.get('headCommit', 'HEAD')}"
+        if m.get("baseCommit") != m.get("headCommit") else m.get("headCommit", "HEAD")
+    )
 
-    lines.append("---")
+    lines: List[str] = []
+    lines.append(f"# CR 导读卡：{m['title']}")
     lines.append("")
-
-    # 3. 存量影响面
-    lines.append("## 3. 存量影响面与真实调用点（Blast Radius）")
-    lines.append("")
-    impacts = payload.get("impactAnalysis") or []
-    if not impacts:
-        lines.append("无存量共享组件变更（纯增量改动）。")
-    else:
-        lines.append("| 被改动存量组件 | 脚本 `git grep` 真实调用点 | 兼容性评估 | 回归验证 |")
-        lines.append("| :--- | :--- | :--- | :--- |")
-        for im in impacts:
-            cs = im.get("callSites") or {}
-            grep_str = f"🔒 生产 `{cs.get('prodCount', 0)}` 处 / 测试 `{cs.get('testCount', 0)}` 处" if cs.get("symbol") else im.get("affectedCallers", "-")
-            lines.append(
-                f"| **{im['component']}** (`{im['risk']}`) | {grep_str}（{im.get('affectedCallers', '')}） | {im['compatibility']} | {im['regressionCheck']} |"
-            )
+    lines.append(
+        f"> **结论**：`{m['verdict']}`（第 `{m['round']}` 轮 · 未决 `P0:{p0} / P1:{p1} / P2:{p2}`）｜ **审查难度**：{diff_level} ｜ **变更规模**：`{len(prod_files)}` 生产 + `{len(test_files)}` 测试文件（`+{st.get('additions', 0)} / -{st.get('deletions', 0)}`）"
+    )
+    lines.append(
+        f"> **实证门禁**：编译 `{m.get('gates', {}).get('compile', '✅')}` ｜ {sf_text} ｜ AC `{ac_verified}/{len(ac_list)}` 实测 ｜ 团队规范 `{len(rule_list) - len(rule_fails)}/{len(rule_list)}` 合规 ｜ 基线 `{base_str}`"
+    )
+    lines.append(f"> **高危预警**：{alert_text}")
     lines.append("")
     lines.append("---")
     lines.append("")
 
-    # 4. 失败模式
-    lines.append("## 4. 失败模式防御表（出问题会怎样？）")
+    # 1. 改动全景与关键取舍（Visual-First）
+    lines.append("## 1. 改动全景与设计取舍")
     lines.append("")
-    fms = payload.get("failureModes") or []
-    if fms:
-        lines.append("| 故障 / 异常场景 | 预期系统行为 | 保障机制与证据 | 实证级别 |")
-        lines.append("| :--- | :--- | :--- | :--- |")
-        for fm in fms:
-            lines.append(f"| **{fm['scenario']}** | {fm['expected']} | {fm['evidence']} | {fm.get('evidenceLabel', fm['status'])} |")
+    lines.append(m.get("summary") or "—")
     lines.append("")
-    lines.append("---")
-    lines.append("")
-
-    # 5. 设计决策落地
-    decs = payload.get("decisions") or []
+    mermaid_lines = _render_mermaid_architecture(payload.get("architectureGraph") or {})
+    if mermaid_lines:
+        lines.extend(mermaid_lines)
+        lines.append("")
     if decs:
-        lines.append("## 5. 设计决策落地核对（`D-1..D-n`）")
-        lines.append("")
-        lines.append("| 决策 | 选择摘要 | 代码落点 | 实证级别 |")
-        lines.append("| :--- | :--- | :--- | :--- |")
+        lines.append("**关键设计落地（来自 `design.md`）：**")
         for d in decs:
-            impls = "、".join(f"`{Path(x['file']).name}:L{x['line']}`" for x in (d.get("impl") or []) if x.get("file")) or "-"
-            lines.append(f"| **`{d['id']}` {d['title']}** | {d['choice']} | {impls} | {d.get('evidenceLabel', '—')} |")
-        lines.append("")
-        lines.append("---")
+            ev_short = "🔒 已实测" if d.get("evidenceLevel") == "verified" else f"({d.get('evidenceLabel', '')})"
+            lines.append(f"- **`{d['id']}` {d['title']}**：{d['choice']} {ev_short}")
         lines.append("")
 
-    # 6. 垂直功能导读地图
-    lines.append("## 6. 按业务功能垂直切片的导读地图")
+    lines.append("---")
     lines.append("")
+
+    # 2. 需要你拍板的事（严格去重，无冗余 Focus Points）
+    ack_bcs = [b for b in bcs if b.get("needsAck")]
+    silent_bcs = [b for b in bcs if not b.get("needsAck")]
+
+    lines.append("## 2. 需要你拍板的事（Action Required）")
+    lines.append("")
+    if not active_f and not imp_dec and not ack_bcs:
+        lines.append("✅ 无未决审查建议、无编码期隐式拍板、无高风险存量行为变化，可直接放行。")
+        lines.append("")
+    else:
+        if active_f:
+            lines.append(f"### 2.1 未决 AI 建议（{len(active_f)}）")
+            for c in active_f:
+                short_f = Path(c["file"]).name if c.get("file") else ""
+                loc = f"`{short_f}:L{c['line']}`" if short_f and c.get("line") else (f"`{short_f}`" if short_f else "")
+                sug = f" → **建议**：{c['suggestion']}" if c.get("suggestion") else ""
+                lines.append(f"- **[{c['severity']}] `{c['id']}`** {loc} **{c['title']}**：{c['reason']}{sug}")
+            lines.append("")
+
+        if imp_dec:
+            lines.append(f"### 2.2 Coder 实现期隐式决策（{len(imp_dec)} 项 — Spec 未写死、AI 自行拍板）")
+            lines.append("| 编号与位置 | AI 决定与理由 | 备选方案 |")
+            lines.append("| :--- | :--- | :--- |")
+            for d in imp_dec:
+                loc = f"`{Path(d['file']).name}:L{d['line']}`" if d.get("file") else ""
+                id_loc = f"**`{d['id']}`** {loc}".strip()
+                dec_why = f"{_md_cell(d['decision'])}（{_md_cell(d['why'])}）"
+                lines.append(f"| {id_loc} | {dec_why} | {_md_cell(d.get('alternatives'))} |")
+            lines.append("")
+
+        if ack_bcs:
+            lines.append(f"### 2.3 需确认的存量行为变化（{len(ack_bcs)} 项）")
+            lines.append("| 编号与场景 | 改造前 → 改造后 | 影响对象 |")
+            lines.append("| :--- | :--- | :--- |")
+            for b in ack_bcs:
+                lines.append(
+                    f"| **`{b['id']}`** {_md_cell(b['scenario'])} | {_md_cell(b['before'])} **→** {_md_cell(b['after'])} | {_md_cell(b['who'])} |"
+                )
+            lines.append("")
+
+    lines.append("---")
+    lines.append("")
+
+    # 3. 存量高风险影响面 & 建议阅读顺序（公共改动置顶）
+    lines.append("## 3. 存量影响面 & 建议阅读顺序")
+    lines.append("")
+    if not impacts:
+        lines.append("✅ 纯增量改动，未修改既有公共组件或存量契约。")
+        lines.append("")
+    elif not high_med_impacts:
+        lines.append(f"✅ 仅涉及 {len(low_impacts)} 处低风险向后兼容扩展（详见下方折叠底账），无破坏性变更。")
+        lines.append("")
+    else:
+        lines.append("**💥 存量中高风险组件（`git grep` 实查调用点）：**")
+        lines.append("| 存量组件 | 真实调用点 | 兼容性与上线要求 |")
+        lines.append("| :--- | :--- | :--- |")
+        for im in high_med_impacts:
+            cs = im.get("callSites") or {}
+            grep_str = f"🔒 生产 `{cs.get('prodCount', 0)}` / 测试 `{cs.get('testCount', 0)}`" if cs.get("symbol") else _md_cell(im.get("affectedCallers"))
+            r_tag = "🔴" if str(im.get("risk", "")).lower() == "high" else "🟡"
+            lines.append(f"| {r_tag} **{_md_cell(im['component'])}** | {grep_str} | {_md_cell(im['compatibility'])} |")
+        if low_impacts:
+            lines.append(f"\n> 另有 {len(low_impacts)} 处低风险向后兼容扩展已收至文末折叠底账。")
+        lines.append("")
+
+    lines.append("**🗺️ 建议阅读顺序（端到端业务链路自顶向下，底座置后，单测已分离）：**")
     for idx, g in enumerate(payload["groups"], 1):
-        lines.append(f"### 分组 {idx}：{g['title']}（风险：`{g['risk']}`）")
-        if g.get("flow"):
-            lines.append("- **执行链路**：" + " → ".join(f"`{f['label']}`" for f in g["flow"]))
-        if g.get("steps"):
-            for s in g["steps"]:
-                refs = f"（{', '.join(s['refs'])}）" if s.get("refs") else ""
-                lines.append(f"  - **步骤 {s['index']}：{s['title']}**{refs} — {s['narrative']}")
-        else:
-            lines.append(f"- {g.get('description') or ''}")
+        r_dot = "🔴" if g["risk"] == "high" else ("🟡" if g["risk"] == "medium" else "🟢")
+        is_parallel = g.get("flowType") == "parallel" or g.get("kind") in ("foundation", "shared", "impact")
+        sep = " · " if is_parallel else " → "
+        flow_txt = sep.join(f"`{f['label']}`" for f in (g.get("flow") or []))
+        kind_tag = "`[底座/按需]` " if is_parallel else ""
+        test_cnt = len(g.get("testHunkIds") or [])
+        test_note = f"（附 {test_cnt} 块单测）" if test_cnt else ""
+        entry_lbl = "说明" if is_parallel else "入口"
+        entry_txt = f" — {entry_lbl}：`{g['entryPoint']}`" if g.get("entryPoint") else ""
+        lines.append(f"{idx}. {r_dot} {kind_tag}**{g['title']}**{test_note}{entry_txt}")
+        if flow_txt:
+            lines.append(f"   - {'包含内容' if is_parallel else '调用链路'}：{flow_txt}")
+        for s in (g.get("steps") or []):
+            # 精炼取首句作为速览要点，完整旁白见 cr-review.html
+            narr = str(s.get("narrative") or "").strip()
+            lines.append(f"   - **{s['title']}**：{narr}")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 4. 实证短板与上线前待验证（Exception-First）
+    lines.append("## 4. 待验证短板 & 下一步")
+    lines.append("")
+    if not ac_gaps and not fm_gaps and not rule_fails:
+        lines.append("✅ 全部 AC、失败模式与团队规范均已通过实测/核验，无未实测短板。")
+    else:
+        for r in rule_fails:
+            lines.append(f"- ❌ **规范违规 `{r['id']}`**：{r.get('summary', '')} — {r.get('evidence', '')}")
+        for a in ac_gaps:
+            lines.append(f"- ⚠️ **未实测 `{a['id']}`**：{a['summary']}（{a.get('evidenceLabel', a.get('status', ''))}）")
+        for fm in fm_gaps:
+            lines.append(f"- ⚠️ **失败模式待实测**：{fm['scenario']}（{fm.get('evidenceLabel', fm.get('status', ''))}）")
+    if fixed_f:
+        fixed_ids = "、".join(f"`{fc['id']}`（R{fc.get('fixedInRound', 1)}）" for fc in fixed_f)
+        lines.append(f"- ✅ **自动回环已修复**：{fixed_ids}（{m.get('loopHistory') or '已复验通过'}）")
+    lines.append(f"- 🖥️ **交互式审阅台**：打开 `{m['changeDir']}/cr-review.html` 逐行看 Diff、展开完整方法与一键导出修改指令；CR 定稿后可执行 `/verify` 做真实环境端到端取证。")
+    lines.append("")
+
+    # 折叠附录 1：完整审计与验证底账
+    lines.append("<details>")
+    lines.append(
+        f"<summary>📋 展开完整验证与合规底账（失败模式 {len(fms)} 条 · AC {len(ac_list)} 条 · 团队规范 {len(rule_list)} 条 · 低风险影响 {len(low_impacts)} 条 · 历史修复 {len(fixed_f)} 条）</summary>"
+    )
+    lines.append("")
+
+    if silent_bcs:
+        lines.append("### 其余行为变化（无需额外确认）")
+        for b in silent_bcs:
+            lines.append(f"- **`{b['id']}` {b['scenario']}**：{b['before']} → {b['after']}（影响：{b['who']}）")
         lines.append("")
 
-    lines.append("---")
-    lines.append("")
-
-    # 7. AC 矩阵
-    lines.append("## 7. Spec 验收标准达成矩阵")
-    lines.append("")
-    lines.append("| AC | 关联决策 | 验收标准摘要 | 实现落点 | 实证级别 |")
-    lines.append("| :--- | :--- | :--- | :--- | :--- |")
-    for ac in payload.get("acMatrix") or []:
-        lines.append(
-            f"| `{ac['id']}` | `{ac.get('decisionRef') or '-'}` | {ac['summary']} | `{ac['impl']}` | {ac.get('evidenceLabel', ac.get('status', ''))} |"
-        )
-    lines.append("")
-    lines.append("---")
-    lines.append("")
-
-    # 8. 团队规范合规台账
-    lines.append("## 8. 团队规范合规核对表")
-    lines.append("")
-    if payload.get("ruleSources"):
-        lines.append(f"> **已加载规范源**：`{'` · `'.join(payload['ruleSources'])}`")
+    if low_impacts:
+        lines.append("### 低风险存量兼容改动")
+        for im in low_impacts:
+            cs = im.get("callSites") or {}
+            grep_str = f"生产 {cs.get('prodCount', 0)} / 测试 {cs.get('testCount', 0)}" if cs.get("symbol") else ""
+            lines.append(f"- **{im['component']}**（{grep_str}）：{im['compatibility']} — {im['regressionCheck']}")
         lines.append("")
-    lines.append("| 规则 | 来源 | 级别 | 状态 | 证据 |")
-    lines.append("| :--- | :--- | :--- | :--- | :--- |")
-    for r in payload.get("ruleLedger") or []:
-        lines.append(f"| **`{r['id']}`** {r.get('summary', '')} | `{r.get('source', '')}` | `{r.get('severity', 'P2')}` | {r.get('status', '')} | {r.get('evidence', '')} |")
-    lines.append("")
-    lines.append("---")
+
+    if fms:
+        lines.append("### 失败模式防御表")
+        lines.append("| 故障场景 | 预期行为 | 实证级别 |")
+        lines.append("| :--- | :--- | :--- |")
+        for fm in fms:
+            lines.append(f"| {_md_cell(fm['scenario'])} | {_md_cell(fm['expected'])} | {_md_cell(fm.get('evidenceLabel', fm['status']))} |")
+        lines.append("")
+
+    if ac_list:
+        lines.append("### Spec 验收标准矩阵（AC）")
+        lines.append("| AC | 验收标准摘要 | 实现落点 | 实证级别 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for ac in ac_list:
+            lines.append(f"| `{ac['id']}` | {_md_cell(ac['summary'])} | `{_md_cell(ac['impl'])}` | {_md_cell(ac.get('evidenceLabel', ac.get('status', '')))} |")
+        lines.append("")
+
+    if rule_list:
+        src_txt = " · ".join(payload.get("ruleSources") or []) or "—"
+        lines.append(f"### 团队规范合规台账（规范源：`{src_txt}`）")
+        lines.append("| 规则 | 级别 | 状态 | 证据 |")
+        lines.append("| :--- | :-: | :-: | :--- |")
+        for r in rule_list:
+            lines.append(f"| **`{r['id']}`** {_md_cell(r.get('summary'))} | `{r.get('severity', 'P2')}` | {_md_cell(r.get('status'))} | {_md_cell(r.get('evidence'))} |")
+        lines.append("")
+
+    if fixed_f:
+        lines.append("### 前序回环已修复记录")
+        for fc in fixed_f:
+            lines.append(f"- **[{fc['severity']}] `{fc['id']}`（R{fc.get('fixedInRound', 1)}）** {fc['title']} — {fc.get('fixNote') or fc.get('suggestion')}")
+        lines.append("")
+
+    lines.append("</details>")
     lines.append("")
 
-    # 9. 回环记录与后续建议
-    lines.append("## 9. 自动回环修复记录 & 后续建议")
+    # 折叠附录 2：变更文件清单
+    lines.append("<details>")
+    lines.append(f"<summary>📦 展开变更文件清单（生产 {len(prod_files)} 个 · 测试 {len(test_files)} 个）</summary>")
     lines.append("")
-    lines.append(f"- **回环历史**：{m.get('loopHistory') or '首轮通过'}")
-    for fc in fixed_f:
-        lines.append(f"- **已修复 [{fc['severity']}] `{fc['id']}`（第 {fc.get('fixedInRound', 1)} 轮）**：{fc['title']} — {fc.get('fixNote') or fc.get('suggestion')}")
-    lines.append(f"- **交互式审阅台**：请优先在浏览器打开 `{m['changeDir']}/cr-review.html` 查看完整方法视图、交互全景图与逐步实现导读。")
-    lines.append("- **端到端验证**：CR 定稿后可执行 `/verify <目标功能>` 做真实 MySQL/Nacos/RocketMQ 实测；PR 合并后将变更目录归档至 `docs/specs/archive/`。")
+    if prod_files:
+        lines.append("**生产与配置/SQL 文件：**")
+        for f in prod_files:
+            lines.append(f"- `[{f['status']}]` `{f['path']}` (`+{f['additions']}/-{f['deletions']}`)")
+        lines.append("")
+    if test_files:
+        lines.append("**测试文件：**")
+        for f in test_files:
+            lines.append(f"- `[{f['status']}]` `{f['path']}` (`+{f['additions']}/-{f['deletions']}`)")
+        lines.append("")
+    lines.append("</details>")
     lines.append("")
     return "\n".join(lines)
 
@@ -2932,185 +3125,448 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <title>__TITLE__ — CR 审阅台</title>
 <style>
   :root {
-    --bg: #f6f8fa;
+    --bg: #f4f6f8;
     --surface: #ffffff;
-    --surface-2: #f1f5f9;
-    --border: #d0d7de;
-    --text: #1f2328;
-    --muted: #59636e;
-    --accent: #0969da;
-    --accent-soft: #ddf4ff;
-    --green: #1a7f37;
-    --green-bg: #dafbe1;
-    --green-line: #e6ffec;
-    --green-num: #ccffd8;
-    --red: #cf222e;
-    --red-bg: #ffebe9;
-    --red-line: #ffebe9;
-    --red-num: #ffd7d5;
-    --amber: #9a6700;
-    --amber-bg: #fff8c5;
-    --purple: #8250df;
-    --purple-bg: #fbefff;
-    --code-bg: #ffffff;
-    --hunk-bg: #eef6ff;
+    --surface-2: #f8fafc;
+    --border: #d9e0e7;
+    --text: #18212b;
+    --muted: #637081;
+    --subtle: #8793a2;
+    --accent: #2457d6;
+    --accent-soft: #edf3ff;
+    --accent-border: #c9d8ff;
+    --green: #18794e;
+    --green-bg: #eaf7ef;
+    --green-border: #c9ead5;
+    --green-line: #effaf2;
+    --green-num: #daf3e2;
+    --red: #b42318;
+    --red-bg: #fff0ee;
+    --red-border: #f4c7c2;
+    --red-line: #fff2f0;
+    --red-num: #fde0dc;
+    --amber: #986300;
+    --amber-bg: #fff7df;
+    --amber-border: #f0dfa6;
+    --purple: #6a46c1;
+    --purple-bg: #f1edff;
+    --purple-border: #d9cdfc;
+    --code-bg: #fbfcfe;
+    --hunk-bg: #f4f7fc;
     --ctx-bg: #f8fafc;
-    --highlight: #fff2a8;
-    --shadow: 0 2px 8px rgba(31, 35, 40, 0.06);
+    --highlight: #fff3c4;
+    --shadow: 0 5px 18px rgba(25, 39, 54, 0.05);
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
   [data-theme="dark"] {
-    --bg: #0d1117;
-    --surface: #161b22;
-    --surface-2: #1f2630;
-    --border: #30363d;
+    --bg: #0e131a;
+    --surface: #151c25;
+    --surface-2: #1b2430;
+    --border: #2a3646;
     --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #58a6ff;
-    --accent-soft: rgba(56, 139, 253, 0.16);
-    --green: #3fb950;
-    --green-bg: rgba(46, 160, 67, 0.2);
-    --green-line: rgba(46, 160, 67, 0.15);
-    --green-num: rgba(46, 160, 67, 0.3);
-    --red: #f85149;
-    --red-bg: rgba(248, 81, 73, 0.2);
-    --red-line: rgba(248, 81, 73, 0.15);
-    --red-num: rgba(248, 81, 73, 0.3);
-    --amber: #d29922;
-    --amber-bg: rgba(187, 128, 9, 0.22);
-    --purple: #bc8cff;
-    --purple-bg: rgba(163, 113, 247, 0.2);
-    --code-bg: #0d1117;
-    --hunk-bg: rgba(56, 139, 253, 0.12);
-    --ctx-bg: #131820;
-    --highlight: rgba(210, 153, 34, 0.32);
-    --shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    --muted: #93a3b5;
+    --subtle: #6e7f93;
+    --accent: #6ea8fe;
+    --accent-soft: rgba(110, 168, 254, 0.14);
+    --accent-border: rgba(110, 168, 254, 0.32);
+    --green: #4ade80;
+    --green-bg: rgba(74, 222, 128, 0.14);
+    --green-border: rgba(74, 222, 128, 0.28);
+    --green-line: rgba(46, 160, 67, 0.14);
+    --green-num: rgba(46, 160, 67, 0.26);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.14);
+    --red-border: rgba(248, 113, 113, 0.3);
+    --red-line: rgba(248, 81, 73, 0.14);
+    --red-num: rgba(248, 81, 73, 0.26);
+    --amber: #fbbf24;
+    --amber-bg: rgba(251, 191, 36, 0.15);
+    --amber-border: rgba(251, 191, 36, 0.3);
+    --purple: #c4b5fd;
+    --purple-bg: rgba(196, 181, 253, 0.15);
+    --purple-border: rgba(196, 181, 253, 0.3);
+    --code-bg: #10161f;
+    --hunk-bg: rgba(110, 168, 254, 0.1);
+    --ctx-bg: #131a23;
+    --highlight: rgba(251, 191, 36, 0.25);
+    --shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; font-family: var(--font-sans); background: var(--bg); color: var(--text);
-    font-size: 14px; line-height: 1.55;
+    font-size: 14px; line-height: 1.68; -webkit-font-smoothing: antialiased;
   }
   .topbar {
-    position: sticky; top: 0; z-index: 50;
-    background: var(--surface); border-bottom: 1px solid var(--border);
-    padding: 10px 18px; display: flex; flex-wrap: wrap; align-items: center;
-    justify-content: space-between; gap: 10px; box-shadow: var(--shadow);
+    position: sticky; top: 0; z-index: 50; min-height: 62px;
+    background: rgba(255, 255, 255, 0.96); border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(10px);
+    padding: 11px 24px; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 14px;
   }
-  .top-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-  .top-title { font-size: 15px; font-weight: 700; margin: 0; }
+  [data-theme="dark"] .topbar { background: rgba(21, 28, 37, 0.94); }
+  .top-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+  .eyebrow {
+    font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--subtle); line-height: 1.2;
+  }
+  .top-title { font-size: 16px; font-weight: 700; margin: 2px 0 0; line-height: 1.3; }
   .meta-sub { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
   .badge {
-    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
-    border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid transparent;
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 700; border: 1px solid transparent;
     white-space: nowrap;
   }
-  .b-pass { background: var(--green-bg); color: var(--green); }
-  .b-warn { background: var(--amber-bg); color: var(--amber); }
-  .b-block { background: var(--red-bg); color: var(--red); }
-  .b-info { background: var(--accent-soft); color: var(--accent); }
-  .b-purple { background: var(--purple-bg); color: var(--purple); }
+  .b-pass { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
+  .b-warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+  .b-block { background: var(--red-bg); color: var(--red); border-color: var(--red-border); }
+  .b-info { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+  .b-purple { background: var(--purple-bg); color: var(--purple); border-color: var(--purple-border); }
   .b-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
-  .b-high { background: var(--red-bg); color: var(--red); }
-  .b-medium { background: var(--amber-bg); color: var(--amber); }
-  .b-low { background: var(--green-bg); color: var(--green); }
+  .b-high { background: var(--red-bg); color: var(--red); border-color: var(--red-border); }
+  .b-medium { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+  .b-low { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
 
-  .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .btn {
-    border: 1px solid var(--border); background: var(--surface); color: var(--text);
-    padding: 5px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
+    border: 1px solid #c5ced8; background: var(--surface); color: var(--text);
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700;
     cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
-    transition: background 0.14s, border-color 0.14s;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
   }
-  .btn:hover { background: var(--surface-2); }
-  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
-  .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
-  .btn-sm { padding: 3px 8px; font-size: 12px; }
-  .btn-xs { padding: 1px 7px; font-size: 11px; border-radius: 5px; }
-  .btn-success { background: var(--green); color: #fff; border-color: var(--green); }
-  .btn-danger { color: var(--red); border-color: var(--red); }
-  .btn-seg-wrap { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
-  .btn-seg { border: none; border-radius: 0; background: var(--surface); padding: 5px 11px; font-size: 12.5px; cursor: pointer; color: var(--text); font-weight: 500; }
-  .btn-seg.active { background: var(--accent); color: #fff; font-weight: 600; }
+  [data-theme="dark"] .btn { border-color: var(--border); }
+  .btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+  .btn-primary:hover { filter: brightness(1.06); background: var(--accent); color: #fff; }
+  .btn-sm { padding: 4px 10px; font-size: 12px; }
+  .btn-xs { padding: 3px 9px; font-size: 11.5px; border-radius: 7px; }
+  .btn-success { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
+  .btn-success:hover { background: var(--green-bg); color: var(--green); border-color: var(--green); }
+  .btn-danger { color: var(--red); border-color: var(--red-border); }
+  .btn-danger:hover { background: var(--red-bg); color: var(--red); border-color: var(--red); }
+  .btn-seg-wrap { display: inline-flex; border: 1px solid #c5ced8; border-radius: 8px; overflow: hidden; }
+  [data-theme="dark"] .btn-seg-wrap { border-color: var(--border); }
+  .btn-seg { border: none; border-radius: 0; background: var(--surface); padding: 5px 12px; font-size: 12px; cursor: pointer; color: var(--muted); font-weight: 700; }
+  .btn-seg.active { background: var(--accent-soft); color: var(--accent); }
 
   .layout {
-    display: grid; grid-template-columns: 306px minmax(0, 1fr);
-    min-height: calc(100vh - 58px);
+    display: grid; grid-template-columns: 266px minmax(0, 1fr);
+    min-height: calc(100vh - 62px);
   }
   .sidebar {
     background: var(--surface); border-right: 1px solid var(--border);
-    padding: 12px 10px; position: sticky; top: 56px; height: calc(100vh - 56px);
+    padding: 18px 12px; position: sticky; top: 62px; height: calc(100vh - 62px);
     overflow-y: auto; display: flex; flex-direction: column;
   }
   .sidebar-scroll { flex: 1; }
   .sidebar-footer {
-    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
-    font-size: 11px; color: var(--muted); line-height: 1.6;
+    margin-top: 18px; padding: 11px 12px; border: 1px solid var(--border);
+    border-radius: 10px; background: var(--surface-2);
+    font-size: 11px; color: var(--muted); line-height: 1.65;
   }
   kbd {
     display: inline-block; padding: 0 5px; font-size: 10.5px; font-family: var(--font-mono);
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 4px; color: var(--text);
   }
   .nav-section-title {
-    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
-    color: var(--muted); margin: 12px 8px 6px;
+    font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--subtle); margin: 18px 8px 8px;
   }
-  .nav-section-title:first-child { margin-top: 2px; }
+  .nav-section-title:first-child { margin-top: 0; }
   .nav-item {
     display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px;
-    border: 1px solid transparent; transition: background 0.12s;
+    padding: 10px 10px; border-radius: 9px; cursor: pointer; margin-bottom: 5px;
+    border: 1px solid transparent; transition: background 0.12s, border-color 0.12s;
   }
   .nav-item:hover { background: var(--surface-2); }
-  .nav-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .nav-item.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .nav-num {
+    font: 700 11px var(--font-mono); color: var(--subtle); min-width: 20px; padding-top: 2px;
+  }
+  .nav-item.active .nav-num { color: var(--accent); }
   .nav-item-main { min-width: 0; flex: 1; }
-  .nav-item-title { font-weight: 600; font-size: 13px; word-break: break-word; }
-  .nav-item-sub { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-  .nav-check { margin-top: 2px; cursor: pointer; accent-color: var(--green); }
-  .progress-bar { height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
-  .progress-fill { height: 100%; background: var(--green); transition: width 0.2s; }
+  .nav-item-title { font-weight: 700; font-size: 12.5px; line-height: 1.4; word-break: break-word; }
+  .nav-item-sub { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; line-height: 1.4; }
 
-  .main { padding: 18px 22px 90px; min-width: 0; }
+  .main { padding: 28px clamp(18px, 3.6vw, 48px) 90px; min-width: 0; }
+  .content-wrap { width: min(1140px, 100%); margin: 0 auto; }
   .card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 15px 18px; margin-bottom: 15px; box-shadow: var(--shadow);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 22px 26px; margin-bottom: 22px; box-shadow: var(--shadow);
   }
-  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .card h3 { margin: 14px 0 8px; font-size: 13.5px; color: var(--text); display: flex; align-items: center; gap: 6px; }
-  .kpi-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-    gap: 11px; margin-bottom: 15px;
+  .card-head-row {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
   }
-  .kpi {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 11px 14px;
+  .card h2 { margin: 0 0 12px; font-size: 16.5px; font-weight: 750; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; letter-spacing: -0.01em; }
+  .card-head-row h2 { margin: 0; }
+  .card h3 { margin: 16px 0 8px; font-size: 13.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; }
+
+  /* 顶部结论 Hero 与 2x2 可点击指标卡 */
+  .hero-grid {
+    display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.85fr);
+    gap: 16px; margin-bottom: 22px;
   }
-  .kpi.clickable { cursor: pointer; transition: border-color 0.15s, transform 0.1s; }
-  .kpi.clickable:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .kpi-label { font-size: 12px; color: var(--muted); }
-  .kpi-val { font-size: 17px; font-weight: 700; margin-top: 4px; }
-  .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .hero-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 22px 26px; box-shadow: var(--shadow); display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .hero-lead { margin: 6px 0 0; font-size: 14.5px; line-height: 1.78; color: var(--text); }
+  .hero-loop {
+    margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 12px; line-height: 1.6; color: var(--muted);
+  }
+  .hero-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .kpi-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 20px; box-shadow: var(--shadow); display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  .kpi-tile {
+    text-align: left; padding: 11px 13px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    cursor: pointer; transition: border-color 0.14s, background 0.14s, transform 0.12s;
+    color: var(--text); font-family: var(--font-sans);
+  }
+  .kpi-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .kpi-tile.is-clear { background: var(--green-bg); border-color: var(--green-border); }
+  .kpi-tile.is-warn { background: var(--amber-bg); border-color: var(--amber-border); }
+  .kpi-tile.is-danger { background: var(--red-bg); border-color: var(--red-border); }
+  .kpi-val { display: block; font-size: 20px; font-weight: 800; line-height: 1.2; font-family: var(--font-mono); }
+  .kpi-tile.is-clear .kpi-val { color: var(--green); }
+  .kpi-tile.is-warn .kpi-val { color: var(--amber); }
+  .kpi-tile.is-danger .kpi-val { color: var(--red); }
+  .kpi-lbl { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+
+  /* 胶囊分类切换条（拍板总览 / 底账通用） */
+  .pill-tabs { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .pill-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+    border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+    transition: all 0.14s;
+  }
+  .pill-tab:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .pill-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pill-count {
+    font-family: var(--font-mono); font-size: 11px; padding: 0 6px; border-radius: 999px;
+    background: rgba(24, 33, 43, 0.08); color: inherit;
+  }
+  .pill-tab.active .pill-count { background: rgba(255, 255, 255, 0.22); }
+  [data-theme="dark"] .pill-count { background: rgba(255, 255, 255, 0.1); }
+
+  /* 行为变化 Before / After 对比条 */
+  .ba-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px; margin-top: 8px;
+  }
+  .ba-cell {
+    padding: 8px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.6;
+    border: 1px solid var(--border);
+  }
+  .ba-before { background: var(--surface-2); color: var(--muted); }
+  .ba-after { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+  .ba-tag {
+    display: inline-block; font-size: 10.5px; font-weight: 800; padding: 1px 6px;
+    border-radius: 5px; margin-right: 6px; vertical-align: 1px;
+  }
+  .ba-before .ba-tag { background: var(--border); color: var(--muted); }
+  .ba-after .ba-tag { background: var(--accent); color: #fff; }
+
+  /* 非表格：存量影响面卡片 */
+  .impact-list { display: flex; flex-direction: column; gap: 12px; }
+  .impact-grid-low { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .impact-card {
+    border: 1px solid var(--border); border-radius: 10px; padding: 15px 18px;
+    background: var(--surface); transition: border-color 0.14s;
+  }
+  .impact-card.risk-high { border-left: 3px solid var(--red); }
+  .impact-card.risk-medium { border-left: 3px solid var(--amber); }
+  .impact-card.risk-low { border-left: 3px solid var(--green); background: var(--surface-2); }
+  .impact-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .impact-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; font-weight: 700; }
+  .impact-compat {
+    margin-top: 9px; padding: 7px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.6;
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  }
+  .impact-card.risk-high .impact-compat, .impact-card.risk-medium .impact-compat {
+    background: var(--amber-bg); border-color: var(--amber-border);
+  }
+  .impact-callers { margin-top: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+
+  /* 非表格：底账页顶部 + 失败模式 / 决策追踪 / AC 清单 / 规范网格 */
+  .audit-hero {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 24px; margin-bottom: 20px; box-shadow: var(--shadow);
+  }
+  .audit-stat-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px; margin: 14px 0 16px;
+  }
+  .defense-list { display: flex; flex-direction: column; gap: 12px; }
+  .defense-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .defense-card {
+    border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+    background: var(--surface); display: flex; flex-direction: column; gap: 8px;
+  }
+  .defense-card.is-warn { border-left: 3px solid var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .defense-card.is-danger { border-left: 3px solid var(--red); background: var(--red-bg); border-color: var(--red-border); }
+  .defense-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .defense-top h4 { margin: 0; font-size: 13.5px; font-weight: 750; line-height: 1.45; color: var(--text); flex: 1; min-width: 180px; }
+  .defense-body { font-size: 13px; line-height: 1.65; color: var(--muted); }
+  .defense-body strong { color: var(--text); font-weight: 650; }
+  .defense-foot {
+    padding-top: 8px; border-top: 1px dashed var(--border);
+    font-size: 11.5px; color: var(--subtle); font-family: var(--font-mono);
+    line-height: 1.55; word-break: break-word;
+  }
+
+  .trace-list { display: flex; flex-direction: column; gap: 10px; }
+  .trace-card {
+    display: grid; grid-template-columns: 52px minmax(0, 1fr) auto;
+    gap: 14px; align-items: start; padding: 15px 16px;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  }
+  .trace-id {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 3px 8px; border-radius: 6px; font: 800 11.5px var(--font-mono);
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+  }
+  .trace-main h4 { margin: 0; font-size: 14px; font-weight: 750; line-height: 1.45; color: var(--text); }
+  .trace-main p { margin: 5px 0 0; font-size: 13px; line-height: 1.65; color: var(--muted); }
+  .trace-anchors { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 9px; }
+  .code-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px;
+    border-radius: 7px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 600;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--accent);
+    text-decoration: none; cursor: pointer; transition: all 0.14s;
+  }
+  .code-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+
+  .check-list { display: flex; flex-direction: column; }
+  .check-row {
+    display: grid; grid-template-columns: 60px minmax(0, 1fr) auto;
+    gap: 14px; align-items: start; padding: 13px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .check-row:last-child { border-bottom: none; padding-bottom: 4px; }
+  .check-row.is-warn {
+    padding: 13px 14px; border-radius: 10px; border: 1px solid var(--amber-border);
+    border-left: 3px solid var(--amber); background: var(--amber-bg); margin-bottom: 10px;
+  }
+  .check-id {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 3px 8px; border-radius: 6px; font: 800 11px var(--font-mono);
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  }
+  .check-row.is-warn .check-id { background: var(--surface); color: var(--amber); border-color: var(--amber-border); }
+  .check-summary { font-size: 13.5px; font-weight: 650; line-height: 1.5; color: var(--text); }
+  .check-meta {
+    margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+    font-size: 12px; color: var(--muted);
+  }
+  .mini-det { margin-top: 5px; }
+  .mini-det summary {
+    cursor: pointer; font-size: 11.5px; color: var(--subtle); font-family: var(--font-mono);
+    user-select: none; list-style: none;
+  }
+  .mini-det summary::-webkit-details-marker { display: none; }
+  .mini-det summary:hover { color: var(--accent); }
+  .mini-det-list {
+    margin-top: 5px; padding: 7px 10px; border-radius: 7px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted); line-height: 1.7;
+    word-break: break-all;
+  }
+
+  .rule-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .rule-card {
+    border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px;
+    background: var(--surface); display: flex; flex-direction: column; gap: 6px;
+  }
+  .rule-card.is-danger { border-left: 3px solid var(--red); background: var(--red-bg); border-color: var(--red-border); }
+  .rule-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rule-top-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .rule-id { font-family: var(--font-mono); font-size: 12px; font-weight: 800; color: var(--text); }
+  .rule-src { font-family: var(--font-mono); font-size: 11px; color: var(--subtle); }
+  .rule-summary { font-size: 13px; font-weight: 650; line-height: 1.5; color: var(--text); }
+  .rule-ev { font-size: 12px; color: var(--muted); line-height: 1.55; }
+
+  .action-sev.fixed { color: var(--green); background: var(--green-bg); border-color: var(--green-border); }
+
+  .status-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 13px 20px; margin-bottom: 20px; box-shadow: var(--shadow); font-size: 13px;
+  }
+  .status-items { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .status-item { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  .status-item strong { color: var(--text); font-weight: 700; }
+  .status-sep { width: 1px; height: 14px; background: var(--border); }
+  .alert-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 14px; border-radius: 9px; margin: 12px 0 14px; font-size: 12.5px;
+    background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-border);
+  }
+  .alert-banner.danger { background: var(--red-bg); color: var(--red); border-color: var(--red-border); }
+  .risk-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .risk-dot.high { background: var(--red); }
+  .risk-dot.medium { background: var(--amber); }
+  .risk-dot.low { background: var(--green); }
+  .item-done { opacity: 0.52; transition: opacity 0.15s; }
+  .item-done:hover { opacity: 0.92; }
+  .ref-pill {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px;
+    font-size: 11px; font-family: var(--font-mono); font-weight: 700;
+    background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+  }
+  .section-subhead {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+    gap: 8px; margin: 20px 0 6px; padding-top: 16px; border-top: 1px solid var(--border);
+  }
+  .section-subhead:first-of-type { border-top: none; padding-top: 0; margin-top: 14px; }
+  .section-subhead h3 { margin: 0; font-size: 14px; font-weight: 750; }
+  .section-subhead-hint { font-size: 12px; color: var(--subtle); font-weight: 500; margin-left: 6px; }
+
+  /* 宽松呼吸感的拍板清单行（参考 readable 风格） */
+  .action-list { display: flex; flex-direction: column; }
+  .action-row {
+    display: grid; grid-template-columns: 58px minmax(0, 1fr) auto;
+    gap: 14px; align-items: start; padding: 14px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .action-row:last-child { border-bottom: none; padding-bottom: 4px; }
+  .action-sev {
+    display: inline-flex; align-items: center; justify-content: center; width: max-content;
+    padding: 3px 8px; border-radius: 6px; font: 800 11px var(--font-mono); border: 1px solid transparent;
+    margin-top: 2px;
+  }
+  .action-sev.p0, .action-sev.p1 { color: var(--red); background: var(--red-bg); border-color: var(--red-border); }
+  .action-sev.p2 { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .action-sev.dec { color: var(--purple); background: var(--purple-bg); border-color: var(--purple-border); }
+  .action-sev.chg { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+  .action-main h4 { margin: 0; font-size: 14px; font-weight: 700; line-height: 1.45; color: var(--text); }
+  .action-main p { margin: 5px 0 0; font-size: 13px; line-height: 1.65; color: var(--muted); }
+  .action-alt { margin-top: 5px; font-size: 12.5px; color: var(--muted); }
+  .action-loc {
+    margin-top: 6px; font-size: 11.5px; color: var(--subtle); font-family: var(--font-mono);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .action-tools { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-top: 2px; }
 
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { font-size: 12px; color: var(--muted); background: var(--surface-2); font-weight: 600; }
-  tr.row-warn { background: var(--amber-bg); }
-  tr.row-danger { background: var(--red-bg); }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; line-height: 1.6; }
+  th { font-size: 11.5px; color: var(--muted); background: var(--surface-2); font-weight: 700; white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: none; }
+  tr.row-warn td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
+  tr.row-danger td:first-child { box-shadow: inset 3px 0 0 var(--red); }
   .loc-link {
     color: var(--accent); font-family: var(--font-mono); font-size: 12px;
-    text-decoration: none; cursor: pointer; border-bottom: 1px dashed var(--accent);
+    text-decoration: none; cursor: pointer; border-bottom: 1px dashed var(--accent-border);
   }
-  .loc-link:hover { opacity: 0.8; }
-
-  /* 隐式决策卡片 */
-  .imp-card {
-    border: 1px solid var(--border); border-left: 4px solid var(--purple);
-    border-radius: 8px; padding: 10px 13px; margin-bottom: 9px; background: var(--surface);
-  }
-  .imp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-  .imp-meta { font-size: 12.5px; margin-top: 5px; color: var(--muted); }
-  .imp-meta strong { color: var(--text); }
+  .loc-link:hover { border-bottom-color: var(--accent); }
 
   /* 全景 SVG */
   .arch-wrap {
@@ -3134,69 +3590,91 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .callsite-code { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* 折叠全绿表格 */
-  details.fold-card { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); margin-top: 10px; }
-  details.fold-card summary { padding: 9px 12px; cursor: pointer; font-weight: 600; font-size: 13px; user-select: none; }
-  details.fold-card[open] summary { border-bottom: 1px solid var(--border); }
-  .fold-body { background: var(--surface); padding: 8px 10px; border-radius: 0 0 8px 8px; }
+  details.fold-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); margin-top: 14px; overflow: hidden; }
+  details.fold-card summary { padding: 11px 14px; cursor: pointer; font-weight: 700; font-size: 12.5px; color: var(--muted); user-select: none; }
+  details.fold-card[open] summary { border-bottom: 1px solid var(--border); color: var(--text); }
+  .fold-body { background: var(--surface); padding: 12px 14px; }
 
   /* Sticky 分组头与调用链导览条 */
   .group-sticky {
-    position: sticky; top: 56px; z-index: 30;
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px 16px; margin-bottom: 14px; box-shadow: var(--shadow);
+    position: sticky; top: 72px; z-index: 30;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 18px; margin-bottom: 18px; box-shadow: var(--shadow);
   }
-  .group-header-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-  .group-desc { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; }
+  .group-header-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .group-desc { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+  .group-entry {
+    margin-top: 7px; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 3px 10px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--muted); font-family: var(--font-mono);
+  }
+  .group-entry strong { color: var(--accent); font-family: var(--font-sans); font-weight: 750; }
+  .flow-sep { color: var(--subtle); font-weight: 700; font-size: 12px; padding: 0 2px; }
   .flow-strip {
-    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
-    margin-top: 10px; padding: 8px 10px; border-radius: 8px;
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    margin-top: 11px; padding: 8px 11px; border-radius: 9px;
     background: var(--surface-2); border: 1px solid var(--border);
   }
-  .flow-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-right: 4px; }
+  .flow-label { font-size: 11px; font-weight: 800; color: var(--subtle); margin-right: 4px; }
   .flow-node {
-    font-family: var(--font-mono); font-size: 11.5px; padding: 3px 9px;
-    border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
-    font-weight: 600; cursor: pointer; color: var(--text); transition: all 0.14s;
+    font-family: var(--font-mono); font-size: 11.5px; padding: 4px 10px;
+    border-radius: 7px; background: var(--surface); border: 1px solid #c5ced8;
+    font-weight: 700; cursor: pointer; color: var(--text); transition: all 0.14s;
   }
-  .flow-node.st-new { border-color: var(--green); }
-  .flow-node.st-modified { border-color: var(--amber); }
+  [data-theme="dark"] .flow-node { border-color: var(--border); }
+  .flow-node.st-new { background: var(--green-bg); border-color: var(--green-border); }
+  .flow-node.st-modified { background: var(--accent-soft); border-color: var(--accent-border); }
   .flow-node.st-reuse { border-style: dashed; }
   .flow-node:hover { border-color: var(--accent); color: var(--accent); }
   .flow-node.active-step { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .flow-arrow { color: var(--muted); font-weight: 700; font-size: 11px; }
+  .flow-arrow { color: var(--subtle); font-weight: 700; font-size: 11px; }
 
   /* Walkthrough 步骤卡片 */
   .step-card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    margin-bottom: 18px; overflow: hidden; box-shadow: var(--shadow);
-    scroll-margin-top: 185px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    margin-bottom: 20px; overflow: hidden; box-shadow: var(--shadow);
+    scroll-margin-top: 165px;
   }
-  .step-card.step-read { border-color: var(--green); opacity: 0.92; }
   .step-card.step-focused { outline: 2px solid var(--accent); }
   .step-head {
-    background: var(--surface-2); padding: 10px 15px; border-bottom: 1px solid var(--border);
+    background: var(--surface); padding: 14px 20px; border-bottom: 1px solid var(--border);
     display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
   }
   .step-num {
     display: inline-flex; align-items: center; justify-content: center;
-    padding: 2px 9px; border-radius: 6px; background: var(--accent); color: #fff;
-    font-size: 12px; font-weight: 700; font-family: var(--font-mono);
+    padding: 2px 9px; border-radius: 6px; background: var(--accent-soft); color: var(--accent);
+    border: 1px solid var(--accent-border);
+    font-size: 11.5px; font-weight: 800; font-family: var(--font-mono);
   }
   .step-narrative {
-    margin: 12px 15px; padding: 10px 14px; border-left: 4px solid var(--accent);
-    background: var(--accent-soft); border-radius: 0 8px 8px 0;
-    font-size: 13.5px; line-height: 1.65; color: var(--text);
+    margin: 0; padding: 14px 20px;
+    background: var(--accent-soft);
+    font-size: 13.5px; line-height: 1.72; color: var(--text);
   }
   .ctx-box {
-    margin: 0 15px 12px; border: 1px dashed var(--border); border-radius: 8px; background: var(--ctx-bg);
+    margin: 12px 20px; border: 1px dashed var(--border); border-radius: 9px; background: var(--ctx-bg);
   }
   .ctx-box summary {
-    padding: 7px 12px; cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600;
+    padding: 8px 13px; cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600;
   }
   .step-foot {
-    padding: 9px 15px; background: var(--surface-2); border-top: 1px solid var(--border);
+    padding: 11px 20px; background: var(--surface-2); border-top: 1px solid var(--border);
     display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
   }
+  .step-file-block { border-top: 1px solid var(--border); }
+  .step-file-head {
+    padding: 9px 20px; background: var(--surface-2);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    font-size: 12px; cursor: pointer; user-select: none; transition: background 0.14s;
+  }
+  .step-file-head:hover { background: var(--accent-soft); }
+  .step-file-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
+  .step-file-caret {
+    display: inline-block; width: 12px; color: var(--subtle);
+    font-size: 11px; transition: transform 0.14s; flex-shrink: 0; text-align: center;
+  }
+  .step-file-block.collapsed .step-file-caret { transform: rotate(-90deg); }
+  .step-file-block.collapsed .step-file-body { display: none; }
 
   /* 文件速览与工具条 */
   .file-outline {
@@ -3242,7 +3720,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .diff-wrap { overflow-x: auto; background: var(--code-bg); }
   .diff-table {
     width: 100%; border-collapse: collapse; font-family: var(--font-mono);
-    font-size: 12.5px; line-height: 1.55; table-layout: fixed;
+    font-size: 12px; line-height: 1.68; table-layout: fixed;
   }
   .diff-table td { padding: 0; border: none; vertical-align: top; }
   .hunk-row td {
@@ -3250,7 +3728,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     font-size: 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
   }
   .hunk-row.hunk-active td { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .hunk-row.hunk-read td { opacity: 0.72; }
   .hunk-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hunk-sym { color: var(--accent); font-weight: 700; margin-right: 6px; }
   .expand-row td {
@@ -3351,30 +3828,33 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .layout { grid-template-columns: 1fr; }
     .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
     .group-sticky { position: static; }
+    .hero-grid { grid-template-columns: 1fr; }
+    .audit-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .defense-grid, .rule-grid, .impact-grid-low, .ba-grid { grid-template-columns: 1fr; }
+    .action-row, .trace-card, .check-row { grid-template-columns: 56px minmax(0, 1fr); }
+    .action-tools { grid-column: 2; }
   }
 </style>
 </head>
 <body>
   <header class="topbar">
     <div class="top-left">
-      <div>
+      <div style="min-width:0;">
+        <div class="eyebrow" id="topMeta">CR REVIEW</div>
         <h1 class="top-title" id="topTitle"></h1>
-        <div class="meta-sub" id="topMeta"></div>
       </div>
       <span class="badge" id="verdictBadge"></span>
-      <span class="badge b-info" id="statsBadge"></span>
-      <span class="badge b-muted" id="readProgressBadge"></span>
     </div>
     <div class="top-actions">
       <button class="btn" id="btnViewMode" title="切换 Unified / Split 双栏视图">视图：Unified</button>
       <button class="btn" id="btnTheme">浅色 / 深色</button>
-      <button class="btn btn-primary" id="btnOpenCart">导出 AI 修改指令 (<span id="cartCount">0</span>)</button>
+      <button class="btn btn-primary" id="btnOpenCart">导出修改指令 (<span id="cartCount">0</span>)</button>
     </div>
   </header>
 
   <div class="layout">
     <aside class="sidebar" id="sidebar"></aside>
-    <main class="main" id="mainArea"></main>
+    <main class="main"><div class="content-wrap" id="mainArea"></div></main>
   </div>
 
   <div class="drawer-mask" id="drawerMask">
@@ -3419,16 +3899,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     activeStep: {},         // gid -> step index (1-based)
     stepFocusMode: false,   // true = 单步聚焦, false = 全部步骤平铺
     findingFilter: "ALL",
+    actionCategory: "ALL",  // ALL | AI | IMPLICIT | BEHAVIOR
+    auditTab: "ALL",        // ALL | FM | DECISION | AC | RULE | FIXED
     coreOnly: true,         // 默认折叠 DTO/胶水/import
     foldTests: true,        // 默认将单测折叠成规格清单
-    unreadOnly: false,
     prevOnly: false,
-    reviewedGroups: {},
-    readHunks: {},          // hid -> true
-    readSteps: {},          // "gid:stepIdx" -> true
+    collapsedStepFiles: {}, // "gid:stepIdx:filePath" -> true
     fullMethodHunks: {},    // hid -> true (展开完整方法)
     expandedContext: {},    // hid -> { up: 0, down: 0 }
     ackBehaviors: {},       // B-1 -> true
+    ackImplicit: {},        // ID-1 -> true
     aiDecisions: {},        // fid -> { status, note }
     humanComments: [],
     globalNote: ""
@@ -3457,7 +3937,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   function saveState() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch (_) {}
     updateCartBadge();
-    updateReadProgressBadge();
   }
 
   const hunkById = {};
@@ -3550,6 +4029,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       if (STATE.activeTab === "overview") {
         history.replaceState(null, "", "#overview");
+      } else if (STATE.activeTab === "audit") {
+        history.replaceState(null, "", "#audit");
       } else if (STATE.activeTab.startsWith("group:")) {
         const gid = STATE.activeTab.slice(6);
         const g = DATA.groups.find(x => x.id === gid);
@@ -3566,6 +4047,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const raw = (location.hash || "").replace(/^#/, "");
     if (!raw) return;
     if (raw === "overview") { STATE.activeTab = "overview"; return; }
+    if (raw === "audit") { STATE.activeTab = "audit"; return; }
     const params = new URLSearchParams(raw);
     const gid = params.get("group");
     if (gid && DATA.groups.some(g => g.id === gid)) {
@@ -3654,6 +4136,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     return "";
   }
 
+  function riskDot(risk) {
+    const r = String(risk || "medium").toLowerCase();
+    const cls = (r === "high" || r === "高") ? "high" : (r === "low" || r === "低") ? "low" : "medium";
+    const lbl = cls === "high" ? "高风险" : cls === "low" ? "低风险" : "中风险";
+    return `<span class="risk-dot ${cls}" title="${lbl}"></span>`;
+  }
+  function countAuditGaps() {
+    const acGaps = (DATA.acMatrix || []).filter(a => a.evidenceLevel !== "verified").length;
+    const fmGaps = (DATA.failureModes || []).filter(f => f.evidenceLevel !== "verified").length;
+    const ruleFails = (DATA.ruleLedger || []).filter(r => String(r.status || "").includes("违规") || String(r.status || "").includes("❌") || r.locStatus === "line_oob").length;
+    return { acGaps, fmGaps, ruleFails, total: acGaps + fmGaps + ruleFails + (DATA.meta.brokenAnchorsCount || 0) };
+  }
+
   function countActionableItems() {
     let n = 0;
     for (const c of DATA.aiComments) {
@@ -3667,24 +4162,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   function countHumanDecisionsPending() {
     const pendingAi = DATA.aiComments.filter(c => !c.fixedInLoop && ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
     const unackedB = (DATA.behaviorChanges || []).filter(b => b.needsAck && !STATE.ackBehaviors[b.id]).length;
-    const impDec = (DATA.implicitDecisions || []).length;
-    const fp = (DATA.focusPoints || []).length;
-    return pendingAi + unackedB + impDec + fp;
+    const unackedImp = (DATA.implicitDecisions || []).filter(d => !STATE.ackImplicit[d.id]).length;
+    return pendingAi + unackedB + unackedImp;
   }
 
   function updateCartBadge() {
     document.getElementById("cartCount").textContent = String(countActionableItems());
-  }
-
-  function updateReadProgressBadge() {
-    const coreHunks = Object.values(hunkById).filter(isCoreHunk);
-    const readCore = coreHunks.filter(h => STATE.readHunks[h.id]);
-    const unreadLines = coreHunks.filter(h => !STATE.readHunks[h.id]).reduce((s, h) => s + (h.additions || 0) + (h.deletions || 0), 0);
-    const el = document.getElementById("readProgressBadge");
-    if (el) {
-      el.textContent = `核心进度: ${readCore.length}/${coreHunks.length} 块 (剩 ${unreadLines} 行)`;
-      el.className = "badge " + (unreadLines === 0 && coreHunks.length ? "b-pass" : "b-muted");
-    }
   }
 
   function renderTopbar() {
@@ -3694,21 +4177,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       ? DATA.meta.baseCommit + "→" + DATA.meta.headCommit
       : DATA.meta.headCommit;
     document.getElementById("topMeta").textContent =
-      [DATA.meta.repo, DATA.meta.branch, baseHead, DATA.meta.changeDir, "Round " + DATA.meta.round]
+      [DATA.meta.repo, DATA.meta.branch, baseHead, "Round " + DATA.meta.round]
         .filter(Boolean).join(" · ");
 
     const v = DATA.meta.verdict || "PASS";
     const vb = document.getElementById("verdictBadge");
-    vb.textContent = "结论: " + v;
+    vb.textContent = v === "PASS" ? "通过" : v === "BLOCKED" ? "阻断" : "通过（有建议）";
     vb.className = "badge " + (v === "PASS" ? "b-pass" : v === "BLOCKED" ? "b-block" : "b-warn");
 
-    const st = DATA.stats || {};
-    document.getElementById("statsBadge").textContent =
-      (st.files || 0) + " 文件 · +" + (st.additions || 0) + " / -" + (st.deletions || 0);
     document.getElementById("btnViewMode").textContent =
       "视图：" + (STATE.viewMode === "unified" ? "Unified" : "Split 双栏");
     updateCartBadge();
-    updateReadProgressBadge();
   }
 
   function renderSidebar() {
@@ -3716,95 +4195,107 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
     const p0 = activeAis.filter(c => c.severity === "P0").length;
     const p1 = activeAis.filter(c => c.severity === "P1").length;
-    const p2 = activeAis.filter(c => c.severity === "P2").length;
     const needDec = countHumanDecisionsPending();
+    const sf = DATA.meta.surefire || {};
+    const gaps = countAuditGaps();
 
     let html = '<div class="sidebar-scroll">';
-    html += '<div class="nav-section-title">一页拍板总览（Go / No-Go）</div>';
+    html += '<div class="nav-section-title">审查总览</div>';
     html += `
       <div class="nav-item ${STATE.activeTab === "overview" ? "active" : ""}" data-tab="overview">
+        <span class="nav-num">00</span>
         <div class="nav-item-main">
-          <div class="nav-item-title">总览 · 决策 · 全景图 · 影响面</div>
+          <div class="nav-item-title">拍板总览</div>
           <div class="nav-item-sub">
-            ${needDec ? '<span class="badge b-warn" style="padding:0 6px;font-size:10.5px;">待决:' + needDec + '</span>' : '<span class="badge b-pass" style="padding:0 6px;font-size:10.5px;">已清</span>'}
-            <span>P0:${p0} P1:${p1} P2:${p2}</span>
+            ${needDec ? '<span class="badge b-warn" style="padding:1px 7px;font-size:10.5px;">待确认 ' + needDec + '</span>' : '<span class="badge b-pass" style="padding:1px 7px;font-size:10.5px;">已清零</span>'}
+            ${p0 ? '<span class="badge b-block" style="padding:1px 6px;font-size:10.5px;">P0:' + p0 + '</span>' : ''}
+            ${p1 ? '<span class="badge b-warn" style="padding:1px 6px;font-size:10.5px;">P1:' + p1 + '</span>' : ''}
+          </div>
+        </div>
+      </div>
+      <div class="nav-item ${STATE.activeTab === "audit" ? "active" : ""}" data-tab="audit">
+        <span class="nav-num">A</span>
+        <div class="nav-item-main">
+          <div class="nav-item-title">验证与规范底账</div>
+          <div class="nav-item-sub">
+            <span>${sf.found ? '🔒 ' + sf.passed + '/' + sf.total : '单测'}</span>
+            ${gaps.ruleFails ? '<span class="badge b-block" style="padding:1px 6px;font-size:10.5px;">违规 ' + gaps.ruleFails + '</span>' : ''}
+            ${gaps.total ? '<span class="badge b-warn" style="padding:1px 6px;font-size:10.5px;">待实测 ' + (gaps.acGaps + gaps.fmGaps) + '</span>' : '<span class="badge b-pass" style="padding:1px 6px;font-size:10.5px;">全绿</span>'}
           </div>
         </div>
       </div>
     `;
 
-    html += '<div class="nav-section-title">代码审阅分组（按业务功能 / 影响面）</div>';
-    if (!DATA.groups.length) {
-      html += '<div class="empty-tip" style="padding:8px;">当前工作区暂无代码 Diff</div>';
-    }
-    DATA.groups.forEach((g, idx) => {
-      const filesSet = new Set(g.hunkIds.map(id => hunkById[id] && hunkById[id].file).filter(Boolean));
+    const isFoundationGroup = (g) => g.kind === "foundation" || g.kind === "shared" || g.kind === "impact" || g.flowType === "parallel";
+    const featureGroups = DATA.groups.filter(g => !isFoundationGroup(g));
+    const foundationGroups = DATA.groups.filter(g => isFoundationGroup(g));
+    const orderedGroups = [...featureGroups, ...foundationGroups];
+
+    const renderGroupNavItem = (g, seqNum) => {
+      const prodIds = g.prodHunkIds || g.hunkIds.filter(id => !isTestFilePath((hunkById[id] || {}).file));
+      const prodFilesSet = new Set(prodIds.map(id => hunkById[id] && hunkById[id].file).filter(Boolean));
       const gAis = activeAis.filter(c => resolveCommentGroupId(c.file, c.line) === g.id);
-      const gp0 = gAis.filter(c => c.severity === "P0").length;
-      const gp1 = gAis.filter(c => c.severity === "P1").length;
+      const gp01 = gAis.filter(c => c.severity === "P0" || c.severity === "P1").length;
       const gp2 = gAis.filter(c => c.severity === "P2").length;
       const gHuman = STATE.humanComments.filter(h => resolveCommentGroupId(h.file, h.line) === g.id).length;
 
-      const coreIds = g.hunkIds.filter(id => isCoreHunk(hunkById[id]));
-      const readCnt = coreIds.filter(id => STATE.readHunks[id]).length;
-      const pct = coreIds.length ? Math.round(readCnt * 100 / coreIds.length) : (STATE.reviewedGroups[g.id] ? 100 : 0);
-
-      const sevTags = [
-        gp0 ? '<span class="badge b-block" style="padding:0 5px;font-size:10.5px;">P0:' + gp0 + '</span>' : '',
-        gp1 ? '<span class="badge b-warn" style="padding:0 5px;font-size:10.5px;">P1:' + gp1 + '</span>' : '',
-        gp2 ? '<span class="badge b-info" style="padding:0 5px;font-size:10.5px;">P2:' + gp2 + '</span>' : '',
-        gHuman ? '<span class="badge b-purple" style="padding:0 5px;font-size:10.5px;">批注:' + gHuman + '</span>' : ''
-      ].filter(Boolean).join("");
-      const checked = !!STATE.reviewedGroups[g.id];
-      const active = STATE.activeTab === "group:" + g.id;
       const hasWalk = g.steps && g.steps.length > 0;
-      html += `
+      const subParts = [
+        hasWalk ? `${g.steps.length} 步` : null,
+        `${prodFilesSet.size || new Set(g.hunkIds.map(id => (hunkById[id] || {}).file).filter(Boolean)).size} 文件`
+      ].filter(Boolean).join(" · ");
+
+      const alertTag = gp01
+        ? `<span class="badge b-block" style="padding:0 6px;font-size:10.5px;">阻断:${gp01}</span>`
+        : gp2
+          ? `<span class="badge b-info" style="padding:0 6px;font-size:10.5px;">建议:${gp2}</span>`
+          : '';
+      const humanTag = gHuman ? `<span class="badge b-purple" style="padding:0 6px;font-size:10.5px;">批注:${gHuman}</span>` : '';
+      const active = STATE.activeTab === "group:" + g.id;
+      const numLabel = String(seqNum).padStart(2, "0");
+      return `
         <div class="nav-item ${active ? "active" : ""}" data-tab="group:${esc(g.id)}">
+          <span class="nav-num">${numLabel}</span>
           <div class="nav-item-main">
-            <div class="nav-item-title">${idx + 1}. ${esc(g.title)}</div>
+            <div class="nav-item-title" style="display:flex;align-items:center;gap:6px;">${riskDot(g.risk)}<span>${esc(g.title)}</span></div>
             <div class="nav-item-sub">
-              ${kindBadge(g.kind)}
-              ${riskBadge(g.risk)}
-              ${hasWalk ? '<span class="badge b-muted" style="padding:0 5px;font-size:10.5px;">' + g.steps.length + '步导读</span>' : ''}
-              <span>${filesSet.size} 文件</span>
-              ${sevTags}
+              <span>${subParts}</span>
+              ${alertTag}${humanTag}
             </div>
-            <div class="progress-bar" title="核心代码块已读 ${readCnt}/${coreIds.length}"><div class="progress-fill" style="width:${pct}%"></div></div>
           </div>
-          <input type="checkbox" class="nav-check" data-check-group="${esc(g.id)}" ${checked ? "checked" : ""} title="标记该组已审阅" />
         </div>
       `;
-    });
+    };
+
+    if (!orderedGroups.length) {
+      html += '<div class="nav-section-title">代码导读</div><div class="empty-tip" style="padding:8px;">当前工作区暂无代码 Diff</div>';
+    } else {
+      let seq = 1;
+      if (featureGroups.length) {
+        html += '<div class="nav-section-title">业务主链路（按序走读）</div>';
+        featureGroups.forEach(g => { html += renderGroupNavItem(g, seq++); });
+      }
+      if (foundationGroups.length) {
+        html += '<div class="nav-section-title">底座与契约（按需查阅）</div>';
+        foundationGroups.forEach(g => { html += renderGroupNavItem(g, seq++); });
+      }
+    }
     html += '</div>';
 
     html += `
       <div class="sidebar-footer">
-        <div><strong>快捷键</strong>：<kbd>j</kbd>/<kbd>k</kbd> 上下块 · <kbd>r</kbd> 标已读</div>
-        <div><kbd>w</kbd> 切换导读/Diff · <kbd>n</kbd> 下一个发现</div>
+        <div><strong>快捷键</strong>：<kbd>j</kbd>/<kbd>k</kbd> 切块 · <kbd>w</kbd> 导读/Diff · <kbd>n</kbd> 下一建议</div>
       </div>
     `;
 
     sb.innerHTML = html;
     sb.querySelectorAll(".nav-item").forEach(el => {
-      el.addEventListener("click", (e) => {
-        if (e.target.classList.contains("nav-check")) return;
+      el.addEventListener("click", () => {
         STATE.activeTab = el.getAttribute("data-tab");
         saveState();
         updateUrlHash();
         renderAll();
         window.scrollTo({ top: 0, behavior: "instant" });
-      });
-    });
-    sb.querySelectorAll(".nav-check").forEach(chk => {
-      chk.addEventListener("change", () => {
-        const gid = chk.getAttribute("data-check-group");
-        STATE.reviewedGroups[gid] = chk.checked;
-        const g = DATA.groups.find(x => x.id === gid);
-        if (g && chk.checked) {
-          g.hunkIds.forEach(hid => { STATE.readHunks[hid] = true; });
-        }
-        saveState();
-        renderSidebar();
       });
     });
   }
@@ -3843,9 +4334,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     const g = DATA.groups.find(x => x.id === targetGroupId);
     STATE.activeTab = "group:" + targetGroupId;
-    const matchedStep = !preferDiff ? resolveStepForLocation(g, norm, lineNum) : null;
+    const isTestTarget = isTestFilePath(norm);
+    const matchedStep = (!preferDiff && !isTestTarget) ? resolveStepForLocation(g, norm, lineNum) : null;
     if (matchedStep && getGroupMode(g) === "walkthrough") {
       STATE.activeStep[targetGroupId] = matchedStep;
+      // 若目标文件块已折叠则自动展开
+      delete STATE.collapsedStepFiles[targetGroupId + ":" + matchedStep + ":" + norm];
     } else if (preferDiff || !matchedStep) {
       STATE.groupMode[targetGroupId] = "diff";
       STATE.coreOnly = false;
@@ -3949,29 +4443,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     for (const nd of nodes) {
       const p = pos[nd.id];
       const st = String(nd.status || "modified").toLowerCase();
-      const fill = st === "new" ? "var(--green-bg)" : st === "reuse" ? "var(--surface-2)" : "var(--amber-bg)";
-      const stroke = st === "new" ? "var(--green)" : st === "reuse" ? "var(--border)" : "var(--amber)";
+      const fill = st === "new" ? "var(--green-bg)" : st === "reuse" ? "var(--surface-2)" : "var(--accent-soft)";
+      const stroke = st === "new" ? "var(--green-border)" : st === "reuse" ? "var(--border)" : "var(--accent-border)";
+      const tagColor = st === "new" ? "var(--green)" : st === "reuse" ? "var(--muted)" : "var(--accent)";
       const dash = st === "reuse" ? 'stroke-dasharray="5,3"' : "";
-      const tag = st === "new" ? "新增" : st === "reuse" ? "复用/存量" : "修改";
+      const tag = st === "new" ? "新增" : st === "reuse" ? "复用" : "修改";
       const attrs = nd.groupId
         ? `class="arch-node" data-jump-group="${esc(nd.groupId)}" data-jump-step="${nd.step || 0}"`
         : `class="arch-node"`;
       nodeSvg += `
         <g ${attrs}>
-          <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.6" ${dash} />
-          <text x="${p.x + 10}" y="${p.y + 22}" font-size="12" font-weight="700" fill="var(--text)" font-family="var(--font-mono)">${esc(nd.label.slice(0, 26))}</text>
-          <text x="${p.x + 10}" y="${p.y + 41}" font-size="11" fill="var(--muted)" font-family="var(--font-sans)">${esc((nd.sub || tag).slice(0, 28))}</text>
-          <text x="${p.x + p.w - 8}" y="${p.y + 15}" text-anchor="end" font-size="9.5" font-weight="700" fill="${stroke}">${tag}</text>
+          <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.4" ${dash} />
+          <text x="${p.x + 12}" y="${p.y + 23}" font-size="12" font-weight="700" fill="var(--text)" font-family="var(--font-mono)">${esc(nd.label.slice(0, 26))}</text>
+          <text x="${p.x + 12}" y="${p.y + 42}" font-size="11" fill="var(--muted)" font-family="var(--font-sans)">${esc((nd.sub || tag).slice(0, 28))}</text>
+          <text x="${p.x + p.w - 10}" y="${p.y + 16}" text-anchor="end" font-size="10" font-weight="700" fill="${tagColor}">${tag}</text>
         </g>
       `;
     }
 
     return `
       <div class="arch-legend">
-        <span><span class="dot" style="background:var(--green-bg);border:1.5px solid var(--green);"></span>新增组件</span>
-        <span><span class="dot" style="background:var(--amber-bg);border:1.5px solid var(--amber);"></span>修改既有组件</span>
-        <span><span class="dot" style="background:var(--surface-2);border:1.5px dashed var(--muted);"></span>复用/存量</span>
-        <span style="margin-left:auto;color:var(--accent);">👆 点击任意节点直达对应导读步骤</span>
+        <span><span class="dot" style="background:var(--green-bg);border:1.5px solid var(--green-border);"></span>新增组件</span>
+        <span><span class="dot" style="background:var(--accent-soft);border:1.5px solid var(--accent-border);"></span>修改既有组件</span>
+        <span><span class="dot" style="background:var(--surface-2);border:1.5px dashed var(--border);"></span>复用/存量</span>
       </div>
       <div class="arch-wrap">
         <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display:block;max-width:100%;height:auto;">
@@ -3988,325 +4482,362 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   // -------------------------------------------------------------------------
-  // 总览页（按人类拍板顺序重排：结论+需决定 -> 全景图 -> 影响面 -> 失败模式 -> 决策落地 -> 折叠绿表）
+  // 拍板总览页（零表格：Hero 结论+指标卡 → 分类拍板清单 → 全景图 → 影响面卡片）
   // -------------------------------------------------------------------------
-  function renderOverview() {
-    const m = DATA.meta;
-    const sf = m.surefire || {};
-    const gates = m.gates || {};
-    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
-    const fixedAis = DATA.aiComments.filter(c => c.fixedInLoop);
-    const p0 = activeAis.filter(c => c.severity === "P0").length;
-    const p1 = activeAis.filter(c => c.severity === "P1").length;
-    const p2 = activeAis.filter(c => c.severity === "P2").length;
-
-    const fmVerified = (DATA.failureModes || []).filter(f => f.evidenceLevel === "verified").length;
-    const fmTotal = (DATA.failureModes || []).length;
-    const totalProdCallers = (DATA.impactAnalysis || []).reduce((s, im) => s + ((im.callSites || {}).prodCount || 0), 0);
-    const needDec = countHumanDecisionsPending();
-
-    const sfTitle = sf.found
-      ? `🔒 ${sf.passed} / ${sf.total} 通过`
-      : `🤖 ${gates.tests || "未发现 XML"}`;
-    const sfSub = sf.found
-      ? `Surefire 实测 · ${sf.totalTimeSec}s · 失败 ${sf.failures}`
-      : `编译：${gates.compile || "✅"}（未检测到 surefire-reports）`;
-
-    let html = `
-      <div class="kpi-grid">
-        <div class="kpi">
-          <div class="kpi-label">单元测试实证门禁</div>
-          <div class="kpi-val">${esc(sfTitle)}</div>
-          <div class="kpi-sub">${esc(sfSub)}</div>
-        </div>
-        <div class="kpi clickable" data-scroll-card="actionInboxCard">
-          <div class="kpi-label">需要你决定的事（点击查看）</div>
-          <div class="kpi-val">${needDec} 项待确认</div>
-          <div class="kpi-sub">发现:${activeAis.length} · 隐式决策:${(DATA.implicitDecisions || []).length} · 行为变化:${(DATA.behaviorChanges || []).length}</div>
-        </div>
-        <div class="kpi clickable" data-scroll-card="impactCard">
-          <div class="kpi-label">存量影响面（点击查看）</div>
-          <div class="kpi-val">${(DATA.impactAnalysis || []).length} 处组件</div>
-          <div class="kpi-sub">🔒 git grep 查到生产调用点 ${totalProdCallers} 处</div>
-        </div>
-        <div class="kpi clickable" data-scroll-card="failureModesCard">
-          <div class="kpi-label">失败模式防御（点击查看）</div>
-          <div class="kpi-val">🔒 ${fmVerified} / ${fmTotal} 实测</div>
-          <div class="kpi-sub">${fmTotal - fmVerified > 0 ? (fmTotal - fmVerified) + ' 项需关注或待 /verify' : '全部单测实跑覆盖'}</div>
-        </div>
-      </div>
-    `;
-
-    // Card 1: 结论 + 需要你决定的事
-    const fFilter = STATE.findingFilter || "ALL";
-    const filteredAis = fFilter === "ALL" ? activeAis : activeAis.filter(c => c.severity === fFilter);
-    html += `
-      <div class="card" id="actionInboxCard">
-        <h2>1. 结论与需要你决定的事（Action Required）</h2>
-        <p style="margin:0 0 6px;">${esc(m.summary || "暂无摘要")}</p>
-        <div class="meta-sub" style="margin-bottom:10px;">
-          去 AI 味：${esc(m.slopAudit || "通过")}
-          ${m.loopHistory ? ' ｜ 回环记录：' + esc(m.loopHistory) : ''}
-          ${m.brokenAnchorsCount ? ' ｜ <span style="color:var(--red);font-weight:700;">⚠️ 脚本检测到 ' + m.brokenAnchorsCount + ' 处行号锚点异常</span>' : ''}
-        </div>
-    `;
-
-    // 1.1 未决 AI 发现
-    html += `
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">
-        <h3 style="margin:0;">1.1 未决 AI 审查发现（${activeAis.length}）</h3>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;">
-          <button class="btn btn-xs ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
-          <button class="btn btn-xs ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>
-          <button class="btn btn-xs ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>
-          <button class="btn btn-xs ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>
-        </div>
-      </div>
-    `;
-    if (!filteredAis.length) {
-      html += '<div class="empty-tip">当前筛选下无未决发现项。</div>';
-    } else {
-      html += '<table style="margin-top:6px;"><thead><tr><th style="width:86px;">级别</th><th style="width:210px;">位置 / 所属分组</th><th>问题与建议</th><th style="width:76px;">状态</th><th style="width:154px;">操作</th></tr></thead><tbody>';
-      for (const c of filteredAis) {
-        const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
-        const stBadge = dec.status === "accepted" ? '<span class="badge b-pass">已采纳</span>'
-          : dec.status === "rejected" ? '<span class="badge b-muted">已忽略</span>'
-          : '<span class="badge b-warn">待决定</span>';
-        const gid = resolveCommentGroupId(c.file, c.line);
-        const shortFile = c.file.split("/").slice(-1)[0] || c.file;
-        html += `<tr>
-          <td>${sevBadge(c.severity)}</td>
-          <td>
-            <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a> ${locWarnBadge(c.locStatus)}
-            <div class="meta-sub" style="margin-top:3px;">${esc(groupDisplayTitle(gid))}</div>
-          </td>
-          <td>
-            <div><strong>${esc(c.title)}</strong> ${c.ruleRef ? '<span class="badge b-muted" style="font-size:10.5px;">' + esc(c.ruleRef) + '</span>' : ''}</div>
-            <div style="color:var(--muted);font-size:12px;margin-top:3px;">${esc(c.reason)}</div>
-          </td>
-          <td>${stBadge}</td>
-          <td>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">采纳</button>
-              <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
-              <button class="btn btn-xs" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">跳转</button>
-            </div>
-          </td>
-        </tr>`;
-      }
-      html += '</tbody></table>';
-    }
-
-    if (fixedAis.length) {
-      html += `
-        <details class="fold-card" style="margin-top:10px;">
-          <summary>✅ 前序回环已修复的问题（${fixedAis.length} 项 — 点开抽查修复是否彻底）</summary>
-          <div class="fold-body">
-            <table><thead><tr><th style="width:90px;">原级别</th><th style="width:200px;">修复位置</th><th>原问题与核销说明</th></tr></thead><tbody>
-              ${fixedAis.map(fc => {
-                const sfName = (fc.file || "").split("/").slice(-1)[0] || fc.file;
-                return `<tr>
-                  <td>${sevBadge(fc.severity)} <span class="badge b-pass">R${fc.fixedInRound || 1}已修</span></td>
-                  <td><a class="loc-link" data-jump-file="${esc(fc.file)}" data-jump-line="${fc.line || 0}">${esc(sfName)}${fc.line ? ":L" + fc.line : ""}</a></td>
-                  <td><strong>${esc(fc.id)} — ${esc(fc.title)}</strong><div class="meta-sub" style="margin-top:3px;">${esc(fc.fixNote || fc.suggestion)}</div></td>
-                </tr>`;
-              }).join("")}
-            </tbody></table>
+  function renderImpactCard(im, compact) {
+    const cs = im.callSites || { prodCount: 0, testCount: 0, prod: [], tests: [] };
+    const riskCls = im.risk === "high" ? "risk-high" : im.risk === "medium" ? "risk-medium" : "risk-low";
+    const loc = im.file
+      ? `<a class="loc-link" data-jump-file="${esc(im.file)}" data-jump-line="${im.line || 0}">${esc(im.component || im.file.split("/").slice(-1)[0])}${im.line ? ":L" + im.line : ""}</a>`
+      : `<strong>${esc(im.component)}</strong>`;
+    let grepHtml = "";
+    if (cs.symbol) {
+      const prodRows = (cs.prod || []).map(h => {
+        const sfn = h.file.split("/").slice(-1)[0];
+        const link = h.inDiff
+          ? `<a class="loc-link" data-jump-file="${esc(h.file)}" data-jump-line="${h.line}">${esc(sfn)}:L${h.line}</a>`
+          : `<span style="color:var(--text);font-weight:600;">${esc(sfn)}:L${h.line}</span>`;
+        return `<div class="callsite-row"><span style="flex-shrink:0;">${link}</span><span class="callsite-code" title="${esc(h.file + ':' + h.line + ' ' + h.text)}">${esc(h.text)}</span></div>`;
+      }).join("");
+      const testRows = (cs.tests || []).slice(0, 8).map(h => {
+        const sfn = h.file.split("/").slice(-1)[0];
+        return `<div class="callsite-row"><span style="flex-shrink:0;color:var(--green);">${esc(sfn)}:L${h.line}</span><span class="callsite-code">${esc(h.text)}</span></div>`;
+      }).join("");
+      grepHtml = `
+        <details class="inline-det">
+          <summary>🔒 ${esc(cs.symbol)}：生产 ${cs.prodCount} 处 / 测试 ${cs.testCount} 处（点击展开调用点）</summary>
+          <div class="callsite-list">
+            ${prodRows || '<div class="meta-sub">生产代码无其他引用</div>'}
+            ${testRows ? '<div class="meta-sub" style="margin-top:4px;font-weight:700;">— 测试引用 —</div>' + testRows : ''}
           </div>
         </details>
       `;
     }
+    return `
+      <article class="impact-card ${riskCls}">
+        <div class="impact-top">
+          <div class="impact-title">${riskDot(im.risk)}${loc}${locWarnBadge(im.locStatus)}</div>
+          ${riskBadge(im.risk)}
+        </div>
+        ${im.compatibility ? `<div class="impact-compat">${esc(im.compatibility)}</div>` : ''}
+        <div class="impact-callers">
+          <span><strong>影响调用方：</strong>${esc(im.affectedCallers || "—")}</span>
+          ${!compact && im.regressionCheck ? `<div style="margin-top:3px;font-size:12px;color:var(--subtle);">回归核验：${esc(im.regressionCheck)}</div>` : ''}
+        </div>
+        ${grepHtml}
+      </article>
+    `;
+  }
 
-    // 1.2 Coder 隐式实现决策
+  function renderOverview() {
+    const m = DATA.meta;
+    const st = DATA.stats || {};
+    const sf = m.surefire || {};
+    const gates = m.gates || {};
+    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+    const p0 = activeAis.filter(c => c.severity === "P0").length;
+    const p1 = activeAis.filter(c => c.severity === "P1").length;
+    const p2 = activeAis.filter(c => c.severity === "P2").length;
     const impDecs = DATA.implicitDecisions || [];
-    if (impDecs.length) {
-      html += `<h3>1.2 Coder 实现期隐式决策（${impDecs.length} 项 — Spec 未写死，AI 自行拍板）</h3>`;
-      for (const d of impDecs) {
-        const sfName = (d.file || "").split("/").slice(-1)[0] || d.file;
-        html += `
-          <div class="imp-card">
-            <div class="imp-card-head">
-              <div>
-                <span class="badge b-purple">${esc(d.id)}</span>
-                <strong style="margin-left:4px;">${esc(d.decision)}</strong>
-                ${d.file ? ` <a class="loc-link" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}${d.line ? ":L" + d.line : ""}</a>` : ''}
-                ${locWarnBadge(d.locStatus)}
-              </div>
-              <button class="btn btn-xs" data-imp-challenge="${esc(d.id)}" data-file="${esc(d.file)}" data-line="${d.line || 0}" data-title="${esc(d.decision)}" data-alt="${esc(d.alternatives || '')}">要求改用备选 / 提意见</button>
-            </div>
-            <div class="imp-meta"><strong>AI 理由：</strong>${esc(d.why)}</div>
-            ${d.alternatives ? `<div class="imp-meta"><strong>备选方案：</strong>${esc(d.alternatives)}</div>` : ''}
-          </div>
-        `;
-      }
-    }
-
-    // 1.3 存量行为变化确认
     const bcs = DATA.behaviorChanges || [];
-    if (bcs.length) {
-      html += `<h3>1.3 存量行为变化确认（Before → After）</h3>`;
-      html += '<table><thead><tr><th style="width:68px;">编号</th><th style="width:160px;">场景</th><th>改造前</th><th>改造后</th><th style="width:130px;">影响对象</th><th style="width:90px;">确认</th></tr></thead><tbody>';
-      for (const b of bcs) {
-        const acked = !!STATE.ackBehaviors[b.id];
-        const sfName = (b.file || "").split("/").slice(-1)[0] || "";
-        html += `<tr class="${b.needsAck && !acked ? "row-warn" : ""}">
-          <td><strong>${esc(b.id)}</strong></td>
-          <td>${esc(b.scenario)}${sfName ? `<div><a class="loc-link" data-jump-file="${esc(b.file)}" data-jump-line="${b.line || 0}">${esc(sfName)}:L${b.line || 0}</a></div>` : ''}</td>
-          <td>${esc(b.before)}</td>
-          <td>${esc(b.after)}</td>
-          <td>${esc(b.who)}</td>
-          <td>
-            <label style="cursor:pointer;font-size:12px;display:inline-flex;align-items:center;gap:4px;">
-              <input type="checkbox" data-ack-bc="${esc(b.id)}" ${acked ? "checked" : ""} /> ${acked ? "已确认" : "待确认"}
-            </label>
-          </td>
-        </tr>`;
-      }
-      html += '</tbody></table>';
+    const ackBcs = bcs.filter(b => b.needsAck);
+    const silentBcs = bcs.filter(b => !b.needsAck);
+
+    const pendingAiCnt = activeAis.filter(c => ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
+    const pendingImpCnt = impDecs.filter(d => !STATE.ackImplicit[d.id]).length;
+    const pendingBcCnt = ackBcs.filter(b => !STATE.ackBehaviors[b.id]).length;
+    const totalActionItems = activeAis.length + impDecs.length + ackBcs.length;
+    const gaps = countAuditGaps();
+    const acAll = DATA.acMatrix || [];
+    const ruleAll = DATA.ruleLedger || [];
+
+    const sfLabel = sf.found
+      ? `🔒 Surefire ${sf.passed}/${sf.total} (${sf.totalTimeSec}s)`
+      : `🤖 ${gates.tests || "未发现 XML"}`;
+
+    // 顶部 Hero：左侧核心结论 + 门禁芯片，右侧 2x2 可点击指标卡
+    let html = `
+      <section class="hero-grid">
+        <div class="hero-card">
+          <div>
+            <div class="eyebrow">ROUND ${esc(m.round || 1)} · 审查结论</div>
+            <p class="hero-lead">${esc(m.summary || "暂无摘要")}</p>
+            ${m.loopHistory ? `<div class="hero-loop"><strong>回环记录：</strong>${esc(m.loopHistory)}</div>` : ''}
+          </div>
+          <div class="hero-chips">
+            <span class="badge b-pass">编译 ${esc(gates.compile || "✅")}</span>
+            <span class="badge ${sf.found && sf.failures === 0 && sf.errors === 0 ? "b-pass" : "b-warn"}">${esc(sfLabel)}</span>
+            <span class="badge b-muted">${st.files || 0} 文件 · +${st.additions || 0} / -${st.deletions || 0}</span>
+            <span class="badge b-muted">AC ${acAll.length - gaps.acGaps}/${acAll.length} · 规范 ${ruleAll.length - gaps.ruleFails}/${ruleAll.length}</span>
+          </div>
+        </div>
+        <div class="kpi-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="eyebrow">待拍板与底账速览</span>
+            <button class="btn btn-xs" id="btnGotoAudit">查看底账 →</button>
+          </div>
+          <div class="kpi-grid">
+            <button class="kpi-tile ${pendingAiCnt === 0 ? "is-clear" : (p0 || p1 ? "is-danger" : "is-warn")}" data-jump-cat="AI">
+              <span class="kpi-val">${pendingAiCnt === 0 ? "✓" : pendingAiCnt}</span>
+              <span class="kpi-lbl">未决 AI 建议（共 ${activeAis.length}）</span>
+            </button>
+            <button class="kpi-tile ${pendingImpCnt === 0 ? "is-clear" : ""}" data-jump-cat="IMPLICIT">
+              <span class="kpi-val">${pendingImpCnt === 0 ? "✓" : pendingImpCnt}</span>
+              <span class="kpi-lbl">隐式决策待认可（共 ${impDecs.length}）</span>
+            </button>
+            <button class="kpi-tile ${pendingBcCnt === 0 ? "is-clear" : "is-warn"}" data-jump-cat="BEHAVIOR">
+              <span class="kpi-val">${pendingBcCnt === 0 ? "✓" : pendingBcCnt}</span>
+              <span class="kpi-lbl">行为变化待确认（共 ${ackBcs.length}）</span>
+            </button>
+            <button class="kpi-tile ${gaps.total === 0 ? "is-clear" : (gaps.ruleFails || m.brokenAnchorsCount ? "is-danger" : "is-warn")}" data-open-audit="1">
+              <span class="kpi-val">${gaps.total === 0 ? "全绿" : gaps.total}</span>
+              <span class="kpi-lbl">底账待实测 / 异常</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    `;
+
+    // Card 1: 需要你拍板的事（胶囊分类切换 + 宽松清单 + Before/After 对比条）
+    const activeSeverities = [p0 > 0, p1 > 0, p2 > 0].filter(Boolean).length;
+    const fFilter = activeSeverities > 1 ? (STATE.findingFilter || "ALL") : "ALL";
+    const filteredAis = fFilter === "ALL" ? activeAis : activeAis.filter(c => c.severity === fFilter);
+    const rawCat = STATE.actionCategory || "ALL";
+    const catValid = (rawCat === "AI" && activeAis.length > 0) ||
+      (rawCat === "IMPLICIT" && impDecs.length > 0) ||
+      (rawCat === "BEHAVIOR" && (ackBcs.length > 0 || silentBcs.length > 0));
+    const cat = catValid ? rawCat : "ALL";
+    const showAi = (cat === "ALL" || cat === "AI") && activeAis.length > 0;
+    const showImp = (cat === "ALL" || cat === "IMPLICIT") && impDecs.length > 0;
+    const showBc = (cat === "ALL" || cat === "BEHAVIOR") && (ackBcs.length > 0 || silentBcs.length > 0);
+
+    const catTabs = totalActionItems ? `
+      <div class="pill-tabs">
+        <button class="pill-tab ${cat === "ALL" ? "active" : ""}" data-action-cat="ALL">全部 <span class="pill-count">${totalActionItems}</span></button>
+        ${activeAis.length ? `<button class="pill-tab ${cat === "AI" ? "active" : ""}" data-action-cat="AI">AI 建议 <span class="pill-count">${activeAis.length}</span></button>` : ''}
+        ${impDecs.length ? `<button class="pill-tab ${cat === "IMPLICIT" ? "active" : ""}" data-action-cat="IMPLICIT">隐式决策 <span class="pill-count">${impDecs.length}</span></button>` : ''}
+        ${ackBcs.length ? `<button class="pill-tab ${cat === "BEHAVIOR" ? "active" : ""}" data-action-cat="BEHAVIOR">行为变化 <span class="pill-count">${ackBcs.length}</span></button>` : ''}
+      </div>
+    ` : '';
+
+    html += `
+      <div class="card" id="actionInboxCard">
+        <div class="card-head-row">
+          <div>
+            <div class="eyebrow" style="margin-bottom:4px;">ACTION REQUIRED</div>
+            <h2>1. 需要你拍板的事</h2>
+          </div>
+          ${catTabs}
+        </div>
+    `;
+
+    if (gaps.total > 0) {
+      const gapDesc = [
+        gaps.ruleFails ? `${gaps.ruleFails} 条规范违规` : null,
+        gaps.acGaps ? `${gaps.acGaps} 条 AC 待实测` : null,
+        gaps.fmGaps ? `${gaps.fmGaps} 条失败模式待 /verify` : null,
+        m.brokenAnchorsCount ? `${m.brokenAnchorsCount} 处行号锚点异常` : null
+      ].filter(Boolean).join(" · ");
+      html += `
+        <div class="alert-banner ${gaps.ruleFails || m.brokenAnchorsCount ? "danger" : ""}">
+          <span>⚠️ <strong>上线前提醒</strong>：${esc(gapDesc)}</span>
+          <button class="btn btn-xs" data-open-audit="1">去底账核对 →</button>
+        </div>
+      `;
     }
 
-    // 1.4 重点复核清单
-    if ((DATA.focusPoints || []).length) {
-      html += `<h3>1.4 重点人工复核清单（Focus Points）</h3><ol class="focus-list">`;
-      for (const fp of DATA.focusPoints) {
-        const sfName = (fp.file || "").split("/").slice(-1)[0] || "";
-        html += `<li>${sfName ? `<a class="loc-link" data-jump-file="${esc(fp.file)}" data-jump-line="${fp.line || 0}">${esc(sfName)}${fp.line ? ":L" + fp.line : ""}</a> ` : ''}${locWarnBadge(fp.locStatus)}<strong>${esc(fp.topic || "")}</strong>：${esc(fp.reason || "")}</li>`;
-      }
-      html += '</ol>';
-    }
-    html += '</div>';
-
-    // Card 2: 变更全景调用图
-    html += `<div class="card" id="archCard"><h2>2. 变更全景调用图（点击节点进入对应导读步骤）</h2>${renderArchitectureSvg()}</div>`;
-
-    // Card 3: 存量影响面（带 git grep 真实调用点）
-    html += '<div class="card" id="impactCard"><h2>3. 存量影响面与回归涟漪（Blast Radius · 脚本 git grep 实查）</h2>';
-    if (!(DATA.impactAnalysis || []).length) {
-      html += '<div class="empty-tip">本次改动未触及既有共享契约或存量核心方法（纯增量改动）。</div>';
+    if (!activeAis.length && !impDecs.length && !ackBcs.length) {
+      html += '<div class="empty-tip" style="color:var(--green);">✅ 无未决审查建议、无编码期隐式拍板、无高风险行为变化，可直接看下方全景图或放行。</div>';
     } else {
-      html += '<table><thead><tr><th style="width:230px;">被改动存量组件</th><th>全仓真实调用点（git grep）与业务链路</th><th style="width:170px;">向后兼容性</th><th style="width:170px;">回归验证</th></tr></thead><tbody>';
-      for (const im of DATA.impactAnalysis) {
-        const cs = im.callSites || { prodCount: 0, testCount: 0, prod: [], tests: [] };
-        const loc = im.file
-          ? `<a class="loc-link" data-jump-file="${esc(im.file)}" data-jump-line="${im.line || 0}">${esc(im.component || im.file.split("/").slice(-1)[0])}${im.line ? ":L" + im.line : ""}</a>`
-          : `<strong>${esc(im.component)}</strong>`;
-        let grepHtml = "";
-        if (cs.symbol) {
-          const prodRows = (cs.prod || []).map(h => {
-            const sfn = h.file.split("/").slice(-1)[0];
-            const link = h.inDiff
-              ? `<a class="loc-link" data-jump-file="${esc(h.file)}" data-jump-line="${h.line}">${esc(sfn)}:L${h.line}</a>`
-              : `<span style="color:var(--text);font-weight:600;">${esc(sfn)}:L${h.line}</span>`;
-            return `<div class="callsite-row"><span style="flex-shrink:0;">${link}</span><span class="callsite-code" title="${esc(h.file + ':' + h.line + ' ' + h.text)}">${esc(h.text)}</span></div>`;
-          }).join("");
-          const testRows = (cs.tests || []).slice(0, 10).map(h => {
-            const sfn = h.file.split("/").slice(-1)[0];
-            return `<div class="callsite-row"><span style="flex-shrink:0;color:var(--green);">${esc(sfn)}:L${h.line}</span><span class="callsite-code">${esc(h.text)}</span></div>`;
-          }).join("");
-          grepHtml = `
-            <details class="inline-det">
-              <summary>🔒 脚本查到 <code>${esc(cs.symbol)}</code>：生产 ${cs.prodCount} 处 / 测试 ${cs.testCount} 处（点击展开代码行）</summary>
-              <div class="callsite-list">
-                ${prodRows || '<div class="meta-sub">生产代码无其他引用</div>'}
-                ${testRows ? '<div class="meta-sub" style="margin-top:4px;font-weight:700;">— 测试引用（前10条）—</div>' + testRows : ''}
+      // 1.1 未决 AI 发现
+      if (showAi) {
+        const filterBtns = activeSeverities > 1 ? `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-xs ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
+            ${p0 ? `<button class="btn btn-xs ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>` : ''}
+            ${p1 ? `<button class="btn btn-xs ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>` : ''}
+            ${p2 ? `<button class="btn btn-xs ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>` : ''}
+          </div>
+        ` : '';
+        html += `<div class="section-subhead"><h3>未决 AI 建议 <span class="section-subhead-hint">${activeAis.length} 项</span></h3>${filterBtns}</div>`;
+        html += '<div class="action-list">';
+        for (const c of filteredAis) {
+          const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
+          const doneCls = dec.status !== "pending" ? "item-done" : "";
+          const shortFile = c.file.split("/").slice(-1)[0] || c.file;
+          const sevCls = String(c.severity || "P2").toLowerCase();
+          html += `
+            <article class="action-row ${doneCls}">
+              <span class="action-sev ${sevCls}">${esc(c.severity)}</span>
+              <div class="action-main">
+                <h4>${esc(c.title)}</h4>
+                <p>${esc(c.suggestion || c.reason || "")}</p>
+                ${c.suggestion && c.reason ? `<div class="action-alt">依据：${esc(c.reason)}</div>` : ''}
+                <div class="action-loc">
+                  <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
+                  ${locWarnBadge(c.locStatus)}
+                  ${c.ruleRef ? `<span>· ${esc(c.ruleRef)}</span>` : ''}
+                </div>
+              </div>
+              <div class="action-tools">
+                <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">${dec.status === "accepted" ? "✓ 已采纳" : "采纳"}</button>
+                <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">${dec.status === "rejected" ? "已忽略" : "忽略"}</button>
+              </div>
+            </article>
+          `;
+        }
+        html += '</div>';
+      }
+
+      // 1.2 Coder 隐式实现决策
+      if (showImp) {
+        html += `<div class="section-subhead"><h3>Coder 实现期隐式决策 <span class="section-subhead-hint">${impDecs.length} 项 · Spec 未写死、AI 自行拍板</span></h3></div>`;
+        html += '<div class="action-list">';
+        for (const d of impDecs) {
+          const sfName = (d.file || "").split("/").slice(-1)[0] || d.file;
+          const acked = !!STATE.ackImplicit[d.id];
+          html += `
+            <article class="action-row ${acked ? "item-done" : ""}">
+              <span class="action-sev dec">${esc(d.id)}</span>
+              <div class="action-main">
+                <h4>${esc(d.decision)}</h4>
+                <p>${esc(d.why)}</p>
+                ${d.alternatives ? `<div class="action-alt">备选方案：${esc(d.alternatives)}</div>` : ''}
+                <div class="action-loc">
+                  ${d.file ? `<a class="loc-link" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}${d.line ? ":L" + d.line : ""}</a>` : ''}
+                  ${locWarnBadge(d.locStatus)}
+                </div>
+              </div>
+              <div class="action-tools">
+                <button class="btn btn-xs ${acked ? "btn-success" : ""}" data-ack-imp="${esc(d.id)}">${acked ? "✓ 已认可" : "认可"}</button>
+                <button class="btn btn-xs" data-imp-challenge="${esc(d.id)}" data-file="${esc(d.file)}" data-line="${d.line || 0}" data-title="${esc(d.decision)}" data-alt="${esc(d.alternatives || '')}">改用备选</button>
+              </div>
+            </article>
+          `;
+        }
+        html += '</div>';
+      }
+
+      // 1.3 需确认的存量行为变化（双栏 Before / After 对比条）
+      if (showBc) {
+        if (ackBcs.length) {
+          html += `<div class="section-subhead"><h3>需确认的存量行为变化 <span class="section-subhead-hint">${ackBcs.length} 项 · 改动前后对照</span></h3></div>`;
+          html += '<div class="action-list">';
+          for (const b of ackBcs) {
+            const acked = !!STATE.ackBehaviors[b.id];
+            const sfName = (b.file || "").split("/").slice(-1)[0] || "";
+            html += `
+              <article class="action-row ${acked ? "item-done" : ""}">
+                <span class="action-sev chg">${esc(b.id)}</span>
+                <div class="action-main">
+                  <h4>${esc(b.scenario)}</h4>
+                  <div class="ba-grid">
+                    <div class="ba-cell ba-before"><span class="ba-tag">改动前</span>${esc(b.before)}</div>
+                    <div class="ba-cell ba-after"><span class="ba-tag">改动后</span>${esc(b.after)}</div>
+                  </div>
+                  <div class="action-loc">
+                    <span>影响对象：${esc(b.who)}</span>
+                    ${sfName ? `<span>·</span><a class="loc-link" data-jump-file="${esc(b.file)}" data-jump-line="${b.line || 0}">${esc(sfName)}:L${b.line || 0}</a>` : ''}
+                  </div>
+                </div>
+                <div class="action-tools">
+                  <label class="btn btn-xs ${acked ? "btn-success" : ""}" style="cursor:pointer;">
+                    <input type="checkbox" data-ack-bc="${esc(b.id)}" ${acked ? "checked" : ""} style="margin:0;accent-color:var(--green);" />
+                    <span>${acked ? "已确认" : "待确认"}</span>
+                  </label>
+                </div>
+              </article>
+            `;
+          }
+          html += '</div>';
+        }
+        if (silentBcs.length) {
+          html += `
+            <details class="fold-card">
+              <summary>其余常规行为变化（${silentBcs.length} 项，无需额外确认 — 点击展开）</summary>
+              <div class="fold-body">
+                ${silentBcs.map(b => `
+                  <div style="margin-bottom:10px;">
+                    <div style="font-size:13px;font-weight:700;margin-bottom:4px;">${esc(b.id)} ${esc(b.scenario)} <span class="meta-sub">（${esc(b.who)}）</span></div>
+                    <div class="ba-grid">
+                      <div class="ba-cell ba-before"><span class="ba-tag">改动前</span>${esc(b.before)}</div>
+                      <div class="ba-cell ba-after"><span class="ba-tag">改动后</span>${esc(b.after)}</div>
+                    </div>
+                  </div>
+                `).join("")}
               </div>
             </details>
           `;
         }
-        html += `<tr class="${im.risk === "high" ? "row-warn" : ""}">
-          <td>${loc} ${locWarnBadge(im.locStatus)}<div style="margin-top:4px;">${riskBadge(im.risk)}</div></td>
-          <td><div>${esc(im.affectedCallers)}</div>${grepHtml}</td>
-          <td>${esc(im.compatibility)}</td>
-          <td>${esc(im.regressionCheck)}</td>
-        </tr>`;
       }
-      html += '</tbody></table>';
     }
     html += '</div>';
 
-    // Card 4: 失败模式防御表（未核验/待 /verify 排在最前面突出显示）
-    const sortedFms = [...(DATA.failureModes || [])].sort((a, b) => {
-      const rank = { broken: 0, claimed: 1, partial: 2, static: 3, verified: 4 };
-      return (rank[a.evidenceLevel] ?? 3) - (rank[b.evidenceLevel] ?? 3);
-    });
-    html += '<div class="card" id="failureModesCard"><h2>4. 失败模式防御表（出问题会怎样？· 未实测项置顶）</h2>';
-    if (!sortedFms.length) {
-      html += '<div class="empty-tip">未提供失败模式分析。</div>';
+    // Card 2: 变更全景调用图
+    html += `<div class="card" id="archCard"><div class="eyebrow" style="margin-bottom:4px;">CALL GRAPH</div><h2>2. 变更全景调用图</h2><p style="margin:-6px 0 12px;font-size:12.5px;color:var(--muted);">点击任意节点直达对应代码导读步骤</p>${renderArchitectureSvg()}</div>`;
+
+    // Card 3: 存量影响面（零表格：高/中风险卡片 + 低风险双列折叠卡）
+    const impacts = DATA.impactAnalysis || [];
+    const hiMedImpacts = impacts.filter(im => im.risk === "high" || im.risk === "medium");
+    const lowImpacts = impacts.filter(im => im.risk !== "high" && im.risk !== "medium");
+
+    html += '<div class="card" id="impactCard"><div class="eyebrow" style="margin-bottom:4px;">BLAST RADIUS</div><h2>3. 存量影响面与调用点</h2>';
+    if (!impacts.length) {
+      html += '<div class="empty-tip">✅ 本次为纯增量改动，未触及既有共享契约或存量核心方法。</div>';
     } else {
-      html += '<table><thead><tr><th style="width:190px;">故障 / 异常场景</th><th>预期系统行为</th><th style="width:270px;">保障机制与锚点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>';
-      for (const fm of sortedFms) {
-        const evLoc = fm.file
-          ? `<a class="loc-link" data-jump-file="${esc(fm.file)}" data-jump-line="${fm.line || 0}">${esc(fm.file.split("/").slice(-1)[0])}${fm.line ? ":L" + fm.line : ""}</a> `
-          : "";
-        const rowCls = fm.evidenceLevel === "broken" ? "row-danger" : (fm.evidenceLevel === "claimed" || fm.evidenceLevel === "partial") ? "row-warn" : "";
-        html += `<tr class="${rowCls}">
-          <td><strong>${esc(fm.scenario)}</strong></td>
-          <td>${esc(fm.expected)}</td>
-          <td>${evLoc}${esc(fm.evidence)}</td>
-          <td>${evidenceBadge(fm.evidenceLevel, fm.evidenceLabel)}</td>
-        </tr>`;
+      if (hiMedImpacts.length) {
+        html += '<div class="impact-list">' + hiMedImpacts.map(im => renderImpactCard(im, false)).join("") + '</div>';
+      } else {
+        html += '<div class="empty-tip">✅ 无中高风险破坏性存量变更。</div>';
       }
-      html += '</tbody></table>';
-    }
-    html += '</div>';
-
-    // Card 5: 设计决策落地核对
-    if ((DATA.decisions || []).length) {
-      html += '<div class="card" id="decisionsCard"><h2>5. 设计决策落地核对（design.md D-n → 代码 → 测试）</h2>';
-      html += '<table><thead><tr><th style="width:220px;">决策编号与标题</th><th>设计选择</th><th style="width:210px;">代码落点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>';
-      for (const d of DATA.decisions) {
-        const implLinks = (d.impl || []).map(x =>
-          `<a class="loc-link" data-jump-file="${esc(x.file)}" data-jump-line="${x.line || 0}">${esc(x.label || x.file.split("/").slice(-1)[0])}</a>`
-        ).join("<br/>") || "—";
-        html += `<tr>
-          <td><span class="badge b-info">${esc(d.id)}</span> <strong>${esc(d.title)}</strong></td>
-          <td>${esc(d.choice)}</td>
-          <td>${implLinks}</td>
-          <td>${evidenceBadge(d.evidenceLevel, d.evidenceLabel)}</td>
-        </tr>`;
+      if (lowImpacts.length) {
+        html += `
+          <details class="fold-card">
+            <summary>✅ 另有 ${lowImpacts.length} 处低风险向后兼容组件 — 点击展开</summary>
+            <div class="fold-body">
+              <div class="impact-grid-low">${lowImpacts.map(im => renderImpactCard(im, true)).join("")}</div>
+            </div>
+          </details>
+        `;
       }
-      html += '</tbody></table></div>';
     }
-
-    // Card 6: AC 矩阵与规范台账（异常项露出，全绿项默认折叠）
-    const acAll = DATA.acMatrix || [];
-    const acAttention = acAll.filter(a => a.evidenceLevel !== "verified" || !String(a.status).includes("✅") || String(a.status).includes("⚠️"));
-    const acGreen = acAll.filter(a => !acAttention.includes(a));
-    const ruleAll = DATA.ruleLedger || [];
-    const ruleFail = ruleAll.filter(r => String(r.status || "").includes("违规") || String(r.status || "").includes("❌") || r.locStatus === "line_oob");
-    const rulePass = ruleAll.filter(r => !ruleFail.includes(r));
-
-    html += '<div class="card" id="complianceCard"><h2>6. AC 验收矩阵与团队规范合规台账（全绿项默认折叠）</h2>';
-    if (acAttention.length) {
-      html += `<h3>⚠️ 需关注的 AC（${acAttention.length} / ${acAll.length}）</h3>`;
-      html += renderAcTable(acAttention);
-    }
-    if (ruleFail.length) {
-      html += `<h3>❌ 违规或异常的团队规范（${ruleFail.length} / ${ruleAll.length}）</h3>`;
-      html += renderRuleTable(ruleFail);
-    }
-    html += `
-      <details class="fold-card">
-        <summary>✅ 已实测通过的 AC（${acGreen.length} / ${acAll.length} 条）— 点击展开全部</summary>
-        <div class="fold-body">${acGreen.length ? renderAcTable(acGreen) : '<div class="empty-tip">无</div>'}</div>
-      </details>
-      <details class="fold-card">
-        <summary>✅ 合规的团队规范（${rulePass.length} / ${ruleAll.length} 条 ｜ 规范源：${esc((DATA.ruleSources || []).join(" · ") || "—")}）— 点击展开全部</summary>
-        <div class="fold-body">${rulePass.length ? renderRuleTable(rulePass) : '<div class="empty-tip">无</div>'}</div>
-      </details>
-    `;
     html += '</div>';
 
     const main = document.getElementById("mainArea");
     main.innerHTML = html;
     bindLocationLinks(main);
 
-    main.querySelectorAll("[data-scroll-card]").forEach(el => {
-      el.addEventListener("click", () => {
-        const t = document.getElementById(el.getAttribute("data-scroll-card"));
-        if (t) t.scrollIntoView({ behavior: "smooth", block: "start" });
+    const openAudit = () => {
+      STATE.activeTab = "audit";
+      saveState();
+      updateUrlHash();
+      renderAll();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    };
+    const btnAudit = document.getElementById("btnGotoAudit");
+    if (btnAudit) btnAudit.addEventListener("click", openAudit);
+    main.querySelectorAll("[data-open-audit]").forEach(el => el.addEventListener("click", openAudit));
+
+    main.querySelectorAll("[data-action-cat]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.actionCategory = btn.getAttribute("data-action-cat") || "ALL";
+        saveState();
+        renderOverview();
       });
     });
+    main.querySelectorAll("[data-jump-cat]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const targetCat = btn.getAttribute("data-jump-cat") || "ALL";
+        STATE.actionCategory = targetCat;
+        saveState();
+        renderOverview();
+        setTimeout(() => {
+          const box = document.getElementById("actionInboxCard");
+          if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 20);
+      });
+    });
+
     main.querySelectorAll("[data-ff]").forEach(btn => {
       btn.addEventListener("click", () => {
         STATE.findingFilter = btn.getAttribute("data-ff");
@@ -4322,6 +4853,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (act === "accept") cur.status = cur.status === "accepted" ? "pending" : "accepted";
         else if (act === "reject") cur.status = cur.status === "rejected" ? "pending" : "rejected";
         STATE.aiDecisions[id] = cur;
+        saveState();
+        renderAll();
+      });
+    });
+    main.querySelectorAll("[data-ack-imp]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-ack-imp");
+        STATE.ackImplicit[id] = !STATE.ackImplicit[id];
         saveState();
         renderAll();
       });
@@ -4343,6 +4882,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const defVal = alt ? `针对隐式决策 ${id}（${title}），建议改为：${alt}` : `请调整隐式决策 ${id}（${title}）：`;
         const val = prompt("输入对该隐式决策的修改要求（将加入 AI 修改指令篮）：", defVal);
         if (!val || !val.trim()) return;
+        STATE.ackImplicit[id] = true;
         STATE.humanComments.push({
           id: "H-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
           file: file || "ai/impl-summary.md",
@@ -4353,41 +4893,320 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         });
         saveState();
         renderAll();
-        toast("已加入 AI 修改指令篮");
+        toast("已加入修改指令篮");
       });
     });
   }
 
-  function renderAcTable(list) {
-    return `<table><thead><tr><th style="width:68px;">AC</th><th style="width:64px;">决策</th><th>验收标准</th><th style="width:210px;">实现落点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>` +
-      list.map(ac => {
-        const loc = ac.file
-          ? `<a class="loc-link" data-jump-file="${esc(ac.file)}" data-jump-line="${ac.line || 0}">${esc(ac.impl || ac.file.split("/").slice(-1)[0])}</a>`
-          : `<span style="font-family:var(--font-mono);font-size:12px;">${esc(ac.impl)}</span>`;
-        return `<tr class="${ac.evidenceLevel !== "verified" ? "row-warn" : ""}">
-          <td><strong>${esc(ac.id)}</strong></td>
-          <td>${ac.decisionRef ? '<span class="badge b-muted">' + esc(ac.decisionRef) + '</span>' : '—'}</td>
-          <td>${esc(ac.summary)}<div class="meta-sub" style="margin-top:2px;">${esc(ac.test || "")}</div></td>
-          <td>${loc}</td>
-          <td>${evidenceBadge(ac.evidenceLevel, ac.evidenceLabel)}</td>
-        </tr>`;
-      }).join("") + '</tbody></table>';
+  // -------------------------------------------------------------------------
+  // 独立导航页：验证与规范底账（零表格：卡片 / 清单 / 双列网格 + 维度切换）
+  // -------------------------------------------------------------------------
+  function renderFmCards(list, twoCol) {
+    const cls = twoCol ? "defense-grid" : "defense-list";
+    return `<div class="${cls}">` + list.map(fm => {
+      const evLoc = fm.file
+        ? `<a class="loc-link" data-jump-file="${esc(fm.file)}" data-jump-line="${fm.line || 0}">${esc(fm.file.split("/").slice(-1)[0])}${fm.line ? ":L" + fm.line : ""}</a> `
+        : "";
+      const stCls = fm.evidenceLevel === "broken" ? "is-danger" : fm.evidenceLevel !== "verified" ? "is-warn" : "";
+      return `
+        <article class="defense-card ${stCls}">
+          <div class="defense-top">
+            <h4>${esc(fm.scenario)}</h4>
+            ${evidenceBadge(fm.evidenceLevel, fm.evidenceLabel)}
+          </div>
+          <div class="defense-body"><strong>预期防御：</strong>${esc(fm.expected)}</div>
+          <div class="defense-foot">${evLoc}${esc(fm.evidence || "")}</div>
+        </article>
+      `;
+    }).join("") + '</div>';
   }
 
-  function renderRuleTable(list) {
-    return `<table><thead><tr><th style="width:230px;">规则</th><th style="width:120px;">来源</th><th style="width:80px;">级别</th><th style="width:110px;">核验状态</th><th>证据</th></tr></thead><tbody>` +
-      list.map(r => {
-        const ev = r.file
-          ? `<a class="loc-link" data-jump-file="${esc(r.file)}" data-jump-line="${r.line || 0}">${esc(r.file.split("/").slice(-1)[0])}${r.line ? ":L" + r.line : ""}</a> ${locWarnBadge(r.locStatus)} ${esc(r.evidence || "")}`
-          : esc(r.evidence || "");
-        return `<tr>
-          <td><strong>${esc(r.id)}</strong> ${esc(r.summary || "")}</td>
-          <td style="font-family:var(--font-mono);font-size:12px;">${esc(r.source)}</td>
-          <td>${sevBadge(r.severity || "P2")}</td>
-          <td>${esc(r.status)}</td>
-          <td>${ev}</td>
-        </tr>`;
-      }).join("") + '</tbody></table>';
+  function renderAcChecklist(list) {
+    return '<div class="check-list">' + list.map(ac => {
+      const isWarn = ac.evidenceLevel !== "verified";
+      const loc = ac.file
+        ? `<a class="code-chip" data-jump-file="${esc(ac.file)}" data-jump-line="${ac.line || 0}">${esc(ac.impl || ac.file.split("/").slice(-1)[0])}${ac.line ? ":L" + ac.line : ""}</a>`
+        : (ac.impl ? `<span class="ref-pill">${esc(ac.impl)}</span>` : "");
+      const decPill = ac.decisionRef ? `<span class="ref-pill">关联 ${esc(ac.decisionRef)}</span>` : "";
+      const rawTests = String(ac.test || "").trim();
+      const testParts = rawTests ? rawTests.split(/\s*\/\s*/).filter(Boolean) : [];
+      let testBlock = "";
+      if (testParts.length > 1) {
+        testBlock = `
+          <details class="mini-det">
+            <summary>🧪 ${testParts.length} 条单测支撑（点击查看方法名）</summary>
+            <div class="mini-det-list">${testParts.map(t => `<div>· ${esc(t)}</div>`).join("")}</div>
+          </details>
+        `;
+      } else if (testParts.length === 1) {
+        testBlock = `<div class="action-loc" style="margin-top:5px;">🧪 ${esc(testParts[0])}</div>`;
+      }
+      return `
+        <article class="check-row ${isWarn ? "is-warn" : ""}">
+          <span class="check-id">${esc(ac.id)}</span>
+          <div>
+            <div class="check-summary">${esc(ac.summary)}</div>
+            <div class="check-meta">${loc}${decPill}</div>
+            ${testBlock}
+          </div>
+          <div>${evidenceBadge(ac.evidenceLevel, ac.evidenceLabel)}</div>
+        </article>
+      `;
+    }).join("") + '</div>';
+  }
+
+  function renderRuleCards(list, isFail) {
+    const cls = isFail ? "rule-list" : "rule-grid";
+    return `<div class="${cls}">` + list.map(r => {
+      const evLoc = r.file
+        ? `<a class="loc-link" data-jump-file="${esc(r.file)}" data-jump-line="${r.line || 0}">${esc(r.file.split("/").slice(-1)[0])}${r.line ? ":L" + r.line : ""}</a> ${locWarnBadge(r.locStatus)} `
+        : "";
+      const ok = !isFail && !String(r.status || "").includes("违规") && !String(r.status || "").includes("❌");
+      return `
+        <article class="rule-card ${isFail ? "is-danger" : ""}">
+          <div class="rule-top">
+            <div class="rule-top-left">
+              <span class="rule-id">${esc(r.id)}</span>
+              ${sevBadge(r.severity || "P2")}
+              <span class="rule-src">${esc(r.source || "")}</span>
+            </div>
+            <span class="badge ${ok ? "b-pass" : "b-block"}">${esc(r.status || "")}</span>
+          </div>
+          <div class="rule-summary">${esc(r.summary || "")}</div>
+          <div class="rule-ev">${evLoc}${esc(r.evidence || "")}</div>
+        </article>
+      `;
+    }).join("") + '</div>';
+  }
+
+  function renderAuditPage() {
+    const m = DATA.meta;
+    const sf = m.surefire || {};
+    const fms = DATA.failureModes || [];
+    const fmAttention = fms.filter(f => f.evidenceLevel !== "verified");
+    const fmGreen = fms.filter(f => f.evidenceLevel === "verified");
+    const acAll = DATA.acMatrix || [];
+    const acAttention = acAll.filter(a => a.evidenceLevel !== "verified" || !String(a.status).includes("✅") || String(a.status).includes("⚠️"));
+    const acGreen = acAll.filter(a => !acAttention.includes(a));
+    const ruleAll = DATA.ruleLedger || [];
+    const ruleFail = ruleAll.filter(r => String(r.status || "").includes("违规") || String(r.status || "").includes("❌") || r.locStatus === "line_oob");
+    const rulePass = ruleAll.filter(r => !ruleFail.includes(r));
+    const fixedAis = DATA.aiComments.filter(c => c.fixedInLoop);
+    const decisions = DATA.decisions || [];
+
+    const rawTab = STATE.auditTab || "ALL";
+    const tabValid = rawTab === "FM" || rawTab === "AC" || rawTab === "RULE" ||
+      (rawTab === "DECISION" && decisions.length > 0) ||
+      (rawTab === "FIXED" && fixedAis.length > 0);
+    const tab = tabValid ? rawTab : "ALL";
+    const isSingle = tab !== "ALL";
+
+    let html = `
+      <section class="audit-hero">
+        <div class="card-head-row" style="margin-bottom:4px;">
+          <div>
+            <div class="eyebrow" style="margin-bottom:4px;">AUDIT LEDGER</div>
+            <h2 style="margin:0;font-size:18px;">验证与规范底账</h2>
+          </div>
+          <button class="btn btn-sm" id="btnBackOverview">← 返回拍板总览</button>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">去 AI 味审计：${esc(m.slopAudit || "通过")}</div>
+        <div class="audit-stat-grid">
+          <button class="kpi-tile ${sf.found && sf.failures === 0 && sf.errors === 0 ? "is-clear" : "is-warn"}" data-audit-tab="ALL">
+            <span class="kpi-val">${sf.found ? sf.passed + "/" + sf.total : "—"}</span>
+            <span class="kpi-lbl">Surefire 实测${sf.found ? " (" + sf.totalTimeSec + "s)" : ""}</span>
+          </button>
+          <button class="kpi-tile ${fmAttention.length === 0 ? "is-clear" : "is-warn"}" data-audit-tab="FM">
+            <span class="kpi-val">${fmGreen.length}/${fms.length}</span>
+            <span class="kpi-lbl">失败模式已实测</span>
+          </button>
+          <button class="kpi-tile ${acAttention.length === 0 ? "is-clear" : "is-warn"}" data-audit-tab="AC">
+            <span class="kpi-val">${acGreen.length}/${acAll.length}</span>
+            <span class="kpi-lbl">AC 验收已实测</span>
+          </button>
+          <button class="kpi-tile ${ruleFail.length === 0 ? "is-clear" : "is-danger"}" data-audit-tab="RULE">
+            <span class="kpi-val">${rulePass.length}/${ruleAll.length}</span>
+            <span class="kpi-lbl">团队规范合规</span>
+          </button>
+        </div>
+        <div class="pill-tabs">
+          <button class="pill-tab ${tab === "ALL" ? "active" : ""}" data-audit-tab="ALL">全部底账</button>
+          <button class="pill-tab ${tab === "FM" ? "active" : ""}" data-audit-tab="FM">失败模式 <span class="pill-count">${fms.length}</span></button>
+          ${decisions.length ? `<button class="pill-tab ${tab === "DECISION" ? "active" : ""}" data-audit-tab="DECISION">设计决策 <span class="pill-count">${decisions.length}</span></button>` : ''}
+          <button class="pill-tab ${tab === "AC" ? "active" : ""}" data-audit-tab="AC">AC 验收 <span class="pill-count">${acAll.length}</span></button>
+          <button class="pill-tab ${tab === "RULE" ? "active" : ""}" data-audit-tab="RULE">团队规范 <span class="pill-count">${ruleAll.length}</span></button>
+          ${fixedAis.length ? `<button class="pill-tab ${tab === "FIXED" ? "active" : ""}" data-audit-tab="FIXED">自动已修 <span class="pill-count">${fixedAis.length}</span></button>` : ''}
+        </div>
+      </section>
+    `;
+
+    // 1. 失败模式防御（零表格：告警单列卡 + 已实测双列卡）
+    if (tab === "ALL" || tab === "FM") {
+      html += `
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <div class="eyebrow" style="margin-bottom:4px;">FAILURE MODES</div>
+              <h2>1. 失败模式防御</h2>
+            </div>
+            <span class="badge ${fmAttention.length ? "b-warn" : "b-pass"}">${fmAttention.length ? fmAttention.length + " 项待实测" : "全部已实测"}</span>
+          </div>
+      `;
+      if (fmAttention.length) {
+        html += `<div class="section-subhead" style="margin-top:0;padding-top:0;border-top:none;"><h3>⚠️ 需关注或待 /verify 实测 <span class="section-subhead-hint">${fmAttention.length} / ${fms.length}</span></h3></div>${renderFmCards(fmAttention, false)}`;
+      } else if (!fms.length) {
+        html += '<div class="empty-tip">暂无失败模式记录。</div>';
+      }
+      if (fmGreen.length) {
+        if (isSingle) {
+          html += `<div class="section-subhead"><h3>✅ 已由单测实证通过 <span class="section-subhead-hint">${fmGreen.length} 条</span></h3></div>${renderFmCards(fmGreen, true)}`;
+        } else {
+          html += `
+            <details class="fold-card" ${fmAttention.length ? "" : "open"}>
+              <summary>✅ 已由单测实证通过的失败模式（${fmGreen.length} / ${fms.length} 条）— 点击展开</summary>
+              <div class="fold-body">${renderFmCards(fmGreen, true)}</div>
+            </details>
+          `;
+        }
+      }
+      html += '</div>';
+    }
+
+    // 2. 设计决策落地核对（零表格：决策追踪卡片）
+    if ((tab === "ALL" || tab === "DECISION") && decisions.length) {
+      html += `
+        <div class="card">
+          <div class="eyebrow" style="margin-bottom:4px;">DESIGN DECISIONS</div>
+          <h2>2. 设计决策落地核对（design.md → 代码 → 单测）</h2>
+          <div class="trace-list">
+            ${decisions.map(d => {
+              const implChips = (d.impl || []).map(x =>
+                `<a class="code-chip" data-jump-file="${esc(x.file)}" data-jump-line="${x.line || 0}">${esc(x.label || x.file.split("/").slice(-1)[0])}</a>`
+              ).join("") || '<span class="meta-sub">无代码锚点</span>';
+              return `
+                <article class="trace-card">
+                  <span class="trace-id">${esc(d.id)}</span>
+                  <div class="trace-main">
+                    <h4>${esc(d.title)}</h4>
+                    <p>${esc(d.choice)}</p>
+                    <div class="trace-anchors">${implChips}</div>
+                  </div>
+                  <div>${evidenceBadge(d.evidenceLevel, d.evidenceLabel)}</div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    // 3. AC 验收矩阵（零表格：验收清单行）
+    if (tab === "ALL" || tab === "AC") {
+      html += `
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <div class="eyebrow" style="margin-bottom:4px;">ACCEPTANCE CRITERIA</div>
+              <h2>3. AC 验收矩阵</h2>
+            </div>
+            <span class="badge ${acAttention.length ? "b-warn" : "b-pass"}">${acGreen.length} / ${acAll.length} 已实测</span>
+          </div>
+      `;
+      if (acAttention.length) {
+        html += `<div class="section-subhead" style="margin-top:0;padding-top:0;border-top:none;"><h3>⚠️ 需关注的 AC <span class="section-subhead-hint">${acAttention.length} 条</span></h3></div>${renderAcChecklist(acAttention)}`;
+      }
+      if (acGreen.length) {
+        if (isSingle) {
+          html += `<div class="section-subhead"><h3>✅ 已实测通过的 AC <span class="section-subhead-hint">${acGreen.length} 条</span></h3></div>${renderAcChecklist(acGreen)}`;
+        } else {
+          html += `
+            <details class="fold-card">
+              <summary>✅ 已实测通过的 AC（${acGreen.length} / ${acAll.length} 条）— 点击展开</summary>
+              <div class="fold-body">${renderAcChecklist(acGreen)}</div>
+            </details>
+          `;
+        }
+      }
+      html += '</div>';
+    }
+
+    // 4. 团队规范合规台账（零表格：双列规范芯片卡）
+    if (tab === "ALL" || tab === "RULE") {
+      html += `
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <div class="eyebrow" style="margin-bottom:4px;">TEAM RULES LEDGER</div>
+              <h2>4. 团队规范合规台账</h2>
+            </div>
+            <span class="meta-sub">规范源：${esc((DATA.ruleSources || []).join(" · ") || "—")}</span>
+          </div>
+      `;
+      if (ruleFail.length) {
+        html += `<div class="section-subhead" style="margin-top:0;padding-top:0;border-top:none;"><h3>❌ 违规或异常项 <span class="section-subhead-hint">${ruleFail.length} 条</span></h3></div>${renderRuleCards(ruleFail, true)}`;
+      }
+      if (rulePass.length) {
+        if (isSingle) {
+          html += renderRuleCards(rulePass, false);
+        } else {
+          html += `
+            <details class="fold-card" ${ruleFail.length ? "" : ""}>
+              <summary>✅ 合规的团队规范（${rulePass.length} / ${ruleAll.length} 条）— 点击展开</summary>
+              <div class="fold-body">${renderRuleCards(rulePass, false)}</div>
+            </details>
+          `;
+        }
+      }
+      html += '</div>';
+    }
+
+    // 5. 自动回环已修复问题（零表格：已核销清单行）
+    if ((tab === "ALL" || tab === "FIXED") && fixedAis.length) {
+      html += `
+        <div class="card">
+          <div class="eyebrow" style="margin-bottom:4px;">AUTO-FIXED IN LOOP</div>
+          <h2>5. 自动回环已修复问题（${fixedAis.length} 项）</h2>
+          <div class="action-list">
+            ${fixedAis.map(fc => {
+              const sfName = (fc.file || "").split("/").slice(-1)[0] || fc.file;
+              return `
+                <article class="action-row">
+                  <span class="action-sev fixed">R${fc.fixedInRound || 1} 已修</span>
+                  <div class="action-main">
+                    <h4>${sevBadge(fc.severity)} <span style="margin-left:4px;">${esc(fc.id)} — ${esc(fc.title)}</span></h4>
+                    <p>${esc(fc.fixNote || fc.suggestion || "")}</p>
+                    <div class="action-loc">
+                      <a class="loc-link" data-jump-file="${esc(fc.file)}" data-jump-line="${fc.line || 0}">${esc(sfName)}${fc.line ? ":L" + fc.line : ""}</a>
+                    </div>
+                  </div>
+                  <div class="action-tools"><span class="badge b-pass">已核销</span></div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const main = document.getElementById("mainArea");
+    main.innerHTML = html;
+    bindLocationLinks(main);
+
+    const btnBack = document.getElementById("btnBackOverview");
+    if (btnBack) btnBack.addEventListener("click", () => {
+      STATE.activeTab = "overview";
+      saveState();
+      updateUrlHash();
+      renderAll();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    });
+    main.querySelectorAll("[data-audit-tab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.auditTab = btn.getAttribute("data-audit-tab") || "ALL";
+        saveState();
+        renderAuditPage();
+      });
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -4530,7 +5349,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   function renderHunkHeaderRow(hunk, colspan, isFullMethod) {
     const f = fileByPath[hunk.file];
     const hasFullMethod = !!(hunk.methodRange && f && f.newLines && f.newLines.length);
-    const isRead = !!STATE.readHunks[hunk.id];
     const sym = hunk.symbol ? `<span class="hunk-sym">${esc(hunk.symbol)}</span>` : "";
     const sfRec = hunk.symbol ? (DATA.testResults || {})[hunk.symbol] : null;
     const sfTag = sfRec
@@ -4541,16 +5359,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const fullBtn = hasFullMethod
       ? `<button class="btn btn-xs ${isFullMethod ? "btn-primary" : ""}" data-toggle-full-method="${hunk.id}" title="叠加 Diff 展开整个方法体（L${hunk.methodRange[0]}-L${hunk.methodRange[1]}）">${isFullMethod ? "收起为 Diff 片段" : "查看完整方法"}</button>`
       : "";
-    const readBtn = `<button class="btn btn-xs ${isRead ? "btn-success" : ""}" data-toggle-read-hunk="${hunk.id}">${isRead ? "✓ 已读" : "标已读"}</button>`;
     return `
-      <tr class="hunk-row ${isRead ? "hunk-read" : ""}" data-hunk-anchor="${hunk.id}">
+      <tr class="hunk-row" data-hunk-anchor="${hunk.id}">
         <td colspan="${colspan}">
           <div class="hunk-bar">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${sym}<span>${esc(hunk.header)}</span>${sfTag}${prevTag}${bpTag}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
-              ${fullBtn}${readBtn}
+              ${fullBtn}
               <span class="meta-sub">#${hunk.id}</span>
             </div>
           </div>
@@ -4686,15 +5503,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const mode = getGroupMode(group);
     const hasSteps = !!(group.steps && group.steps.length);
     const curStepIdx = STATE.activeStep[group.id] || 1;
-    const isDone = !!STATE.reviewedGroups[group.id];
 
-    const coreIds = group.hunkIds.filter(id => isCoreHunk(hunkById[id]));
-    const unreadCoreLines = coreIds.filter(id => !STATE.readHunks[id])
-      .reduce((s, id) => s + ((hunkById[id] || {}).additions || 0) + ((hunkById[id] || {}).deletions || 0), 0);
-
-    // Sticky 执行链路条（支持点击步骤与当前步骤高亮）
+    // Sticky 链路/目录条（业务链用 → 调用箭头，底座用 · 并列目录）
+    const isParallelFlow = group.flowType === "parallel" || group.kind === "foundation" || group.kind === "shared" || group.kind === "impact";
+    const flowLabel = isParallelFlow ? "包含内容" : "调用链路";
+    const flowSep = isParallelFlow ? '<span class="flow-sep">·</span>' : '<span class="flow-arrow">→</span>';
     const flowHtml = (group.flow && group.flow.length)
-      ? `<div class="flow-strip"><span class="flow-label">执行链路</span>` +
+      ? `<div class="flow-strip"><span class="flow-label">${flowLabel}</span>` +
         group.flow.map((fl, idx) => {
           const stNum = fl.step || (hasSteps && idx < group.steps.length ? idx + 1 : null);
           const activeCls = (mode === "walkthrough" && stNum && stNum === curStepIdx) ? " active-step" : "";
@@ -4703,31 +5518,33 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             ? `data-flow-step="${stNum}"`
             : (fl.file ? `data-jump-file="${esc(fl.file)}" data-jump-line="${fl.line || 0}"` : "");
           return `<button class="flow-node${stCls}${activeCls}" ${dataAttr}>${stNum ? stNum + ". " : ""}${esc(fl.label)}</button>`;
-        }).join('<span class="flow-arrow">→</span>') + `</div>`
+        }).join(flowSep) + `</div>`
+      : "";
+
+    const entryHtml = group.entryPoint
+      ? `<div class="group-entry"><strong>${isParallelFlow ? "查阅方式" : "链路入口"}</strong><span>${esc(group.entryPoint)}</span></div>`
       : "";
 
     let html = `
       <div class="group-sticky">
         <div class="group-header-top">
-          <div>
+          <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-              ${kindBadge(group.kind)}
-              <strong style="font-size:15.5px;">${esc(group.title)}</strong>
-              ${riskBadge(group.risk)}
-              <span class="badge ${unreadCoreLines === 0 ? "b-pass" : "b-muted"}">${unreadCoreLines === 0 ? "核心已读完" : "核心剩 " + unreadCoreLines + " 行"}</span>
+              ${riskDot(group.risk)}
+              <strong style="font-size:15px;">${esc(group.title)}</strong>
+              ${isParallelFlow ? '<span class="badge b-muted">底座 / 按需</span>' : ''}
             </div>
-            <p class="group-desc">${esc(group.description || "")}</p>
+            ${group.description ? `<p class="group-desc">${esc(group.description)}</p>` : ''}
+            ${entryHtml}
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             ${hasSteps ? `
               <div class="btn-seg-wrap">
-                <button class="btn-seg ${mode === "walkthrough" ? "active" : ""}" data-set-gmode="walkthrough">📖 实现导读 (${group.steps.length}步)</button>
-                <button class="btn-seg ${mode === "diff" ? "active" : ""}" data-set-gmode="diff">📄 全量 Diff</button>
+                <button class="btn-seg ${mode === "walkthrough" ? "active" : ""}" data-set-gmode="walkthrough">📖 导读 (${group.steps.length}步)</button>
+                <button class="btn-seg ${mode === "diff" ? "active" : ""}" data-set-gmode="diff">📄 Diff</button>
               </div>
+              ${mode === "walkthrough" ? `<button class="btn btn-sm ${STATE.stepFocusMode ? "btn-primary" : ""}" id="btnToggleStepFocus" title="在单步聚焦与平铺全部步骤间切换">${STATE.stepFocusMode ? "平铺全部" : "单步聚焦"}</button>` : ''}
             ` : ''}
-            <button class="btn ${isDone ? "btn-success" : ""}" id="btnToggleGroupDone">
-              ${isDone ? "✅ 本组已审阅" : "标记本组已审阅"}
-            </button>
           </div>
         </div>
         ${flowHtml}
@@ -4735,19 +5552,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     `;
 
     if (mode === "walkthrough" && hasSteps) {
-      html += `
-        <div class="file-outline">
-          <div style="font-size:12.5px;color:var(--muted);">
-            顺着调用链一步一步读，每步均配有 <strong>为什么（Why）</strong> 旁白、未改动上下文与「查看完整方法」开关。
-          </div>
-          <div class="toolbar-btns">
-            <button class="btn btn-xs ${STATE.stepFocusMode ? "btn-primary" : ""}" id="btnToggleStepFocus">
-              ${STATE.stepFocusMode ? "当前：单步聚焦（点此平铺全部步骤）" : "切换单步聚焦模式"}
-            </button>
-          </div>
-        </div>
-      `;
-
       const stepsToRender = STATE.stepFocusMode
         ? group.steps.filter(s => s.index === curStepIdx)
         : group.steps;
@@ -4755,15 +5559,25 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const coveredInSteps = new Set();
       group.steps.forEach(s => (s.hunkIds || []).forEach(id => coveredInSteps.add(id)));
 
-      for (const st of stepsToRender) {
-        const sKey = group.id + ":" + st.index;
-        const sRead = !!STATE.readSteps[sKey];
-        const refBadges = (st.refs || []).map(r => {
-          const cls = r.startsWith("D-") ? "b-info" : r.startsWith("B-") ? "b-warn" : r.startsWith("AC-") ? "b-pass" : "b-muted";
-          return `<span class="badge ${cls}">${esc(r)}</span>`;
-        }).join("");
+      const renderCompactRefs = (refs) => {
+        if (!refs || !refs.length) return "";
+        const prioritized = [...refs].sort((a, b) => {
+          const score = r => r.startsWith("ID-") ? 0 : r.startsWith("B-") ? 1 : r.startsWith("D-") ? 2 : 3;
+          return score(a) - score(b);
+        });
+        const shown = prioritized.slice(0, 2);
+        const hidden = prioritized.slice(2);
+        let out = shown.map(r => `<span class="ref-pill">${esc(r)}</span>`).join("");
+        if (hidden.length) {
+          out += `<span class="ref-pill" title="关联编号：${esc(prioritized.join(", "))}">+${hidden.length} 关联</span>`;
+        }
+        return out;
+      };
 
-        // 按文件分组渲染本步 hunks
+      for (const st of stepsToRender) {
+        const refBadges = renderCompactRefs(st.refs);
+
+        // 按文件分组渲染本步生产 hunks
         const stepHunks = (st.hunkIds || []).map(id => hunkById[id]).filter(Boolean);
         const byFile = [];
         const byFileMap = {};
@@ -4774,16 +5588,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         const codeBlocks = byFile.map(fp => {
           const fh = byFileMap[fp];
-          if (isTestFilePath(fp) && STATE.foldTests) {
-            return renderCollapsedTestBlock(fp, fh);
-          }
+          const sfKey = group.id + ":" + st.index + ":" + fp;
+          const isCollapsed = !!STATE.collapsedStepFiles[sfKey];
           return `
-            <div style="border-top:1px solid var(--border);">
-              <div style="padding:6px 14px;background:var(--surface-2);display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-                <span class="file-path">${roleBadge((group.fileRoles || {})[fp], fp)} ${esc(fp)}</span>
-                <span class="meta-sub">${fh.length} 代码块</span>
+            <div class="step-file-block ${isCollapsed ? "collapsed" : ""}" data-step-file-block="${esc(sfKey)}">
+              <div class="step-file-head" data-toggle-step-file="${esc(sfKey)}" title="点击收起或展开该文件代码">
+                <div class="step-file-head-left">
+                  <span class="step-file-caret">▾</span>
+                  ${roleBadge((group.fileRoles || {})[fp], fp)}
+                  <span class="file-path">${esc(fp)}</span>
+                </div>
+                <span class="meta-sub" data-hunk-cnt="${fh.length}">${fh.length} 块 · ${isCollapsed ? "已收起" : "点击收起"}</span>
               </div>
-              ${renderDiffTableForHunks(fh)}
+              <div class="step-file-body">
+                ${renderDiffTableForHunks(fh)}
+              </div>
             </div>
           `;
         }).join("");
@@ -4792,36 +5611,62 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const nextStep = group.steps.find(x => x.index === st.index + 1);
 
         html += `
-          <article class="step-card ${sRead ? "step-read" : ""}" data-step-card="${st.index}">
+          <article class="step-card" data-step-card="${st.index}">
             <div class="step-head">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="step-num">步骤 ${st.index} / ${group.steps.length}</span>
-                <strong style="font-size:14.5px;">${esc(st.title)}</strong>
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <span class="step-num">${st.index}/${group.steps.length}</span>
+                <strong style="font-size:14px;">${esc(st.title)}</strong>
                 ${refBadges}
               </div>
-              <label style="cursor:pointer;font-size:12px;display:inline-flex;align-items:center;gap:5px;">
-                <input type="checkbox" data-check-step="${esc(sKey)}" data-step-hunks="${esc((st.hunkIds || []).join(","))}" ${sRead ? "checked" : ""} />
-                ${sRead ? "已读此步" : "标记已读"}
-              </label>
             </div>
-            <div class="step-narrative">${esc(st.narrative)}</div>
-            ${(st.context || []).map(renderReadOnlyContextBox).join("")}
-            ${codeBlocks || '<div class="empty-tip" style="padding:0 15px 12px;">本步骤无额外 Diff 块。</div>'}
-            <div class="step-foot">
-              <div>${prevStep ? `<button class="btn btn-xs" data-goto-step="${prevStep.index}">← 上一步：${esc(prevStep.title)}</button>` : ''}</div>
-              <div>${nextStep ? `<button class="btn btn-xs btn-primary" data-goto-step="${nextStep.index}">下一步：${esc(nextStep.title)} →</button>` : '<span class="badge b-pass">本功能导读结束</span>'}</div>
+            <div>
+              <div class="step-narrative">${esc(st.narrative)}</div>
+              ${(st.context || []).map(renderReadOnlyContextBox).join("")}
+              ${codeBlocks || ((st.context && st.context.length) ? '' : '<div class="empty-tip" style="padding:0 20px 12px;">本步骤无额外 Diff 块。</div>')}
+              <div class="step-foot">
+                <div>${prevStep ? `<button class="btn btn-xs" data-goto-step="${prevStep.index}">← 上一步：${esc(prevStep.title)}</button>` : ''}</div>
+                <div>${nextStep ? `<button class="btn btn-xs btn-primary" data-goto-step="${nextStep.index}">下一步：${esc(nextStep.title)} →</button>` : '<span class="badge b-pass">业务链路导读完成</span>'}</div>
+              </div>
             </div>
           </article>
         `;
       }
 
-      // 若本组还有未归入 steps 的胶水/测试 hunk，提供折叠入口确保 100% 可见
-      const remainingHunks = group.hunkIds.filter(id => !coveredInSteps.has(id)).map(id => hunkById[id]).filter(Boolean);
-      if (remainingHunks.length && !STATE.stepFocusMode) {
+      // 独立底部区 1：本组关联单元测试（与业务步骤彻底解耦）
+      const groupTestIds = group.testHunkIds || group.hunkIds.filter(id => isTestFilePath((hunkById[id] || {}).file));
+      const testByFile = {};
+      const testFileOrder = [];
+      for (const hid of groupTestIds) {
+        const h = hunkById[hid];
+        if (!h) continue;
+        if (!testByFile[h.file]) { testByFile[h.file] = []; testFileOrder.push(h.file); }
+        testByFile[h.file].push(h);
+      }
+      if (testFileOrder.length && !STATE.stepFocusMode) {
+        const verifiedTestMethods = groupTestIds.filter(id => {
+          const sym = (hunkById[id] || {}).symbol;
+          return sym && (DATA.testResults || {})[sym] && DATA.testResults[sym].status === "PASSED";
+        }).length;
+        const testSummaryBadge = verifiedTestMethods ? ` · 🔒 ${verifiedTestMethods} 条 Surefire 实测通过` : "";
         html += `
           <details class="fold-card">
-            <summary>📎 本组其他辅助/导入/单测代码块（${remainingHunks.length} 块 — 默认折叠，点此展开）</summary>
-            <div class="fold-body">${renderDiffTableForHunks(remainingHunks)}</div>
+            <summary>🧪 本组关联单元测试（${testFileOrder.length} 个文件 · ${groupTestIds.length} 块${testSummaryBadge} — 默认折叠，点此展开）</summary>
+            <div class="fold-body">
+              ${testFileOrder.map(fp => renderCollapsedTestBlock(fp, testByFile[fp])).join("")}
+            </div>
+          </details>
+        `;
+      }
+
+      // 独立底部区 2：未归入 steps 的其他生产导入/胶水 hunk
+      const remainingProdHunks = group.hunkIds
+        .filter(id => !coveredInSteps.has(id) && !isTestFilePath((hunkById[id] || {}).file))
+        .map(id => hunkById[id]).filter(Boolean);
+      if (remainingProdHunks.length && !STATE.stepFocusMode) {
+        html += `
+          <details class="fold-card">
+            <summary>📎 本组其他导入/胶水代码块（${remainingProdHunks.length} 块 — 默认折叠，点此展开）</summary>
+            <div class="fold-body">${renderDiffTableForHunks(remainingProdHunks)}</div>
           </details>
         `;
       }
@@ -4832,7 +5677,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       for (const hid of group.hunkIds) {
         const h = hunkById[hid];
         if (!h) continue;
-        if (STATE.unreadOnly && STATE.readHunks[h.id]) continue;
         if (STATE.prevOnly && DATA.meta.hasPrevIndex && !h.changedSincePrev) continue;
         if (!hunksByFile[h.file]) { hunksByFile[h.file] = []; fileOrder.push(h.file); }
         hunksByFile[h.file].push(h);
@@ -4853,7 +5697,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="toolbar-btns">
             <button class="btn btn-xs ${STATE.coreOnly ? "btn-primary" : ""}" id="btnToggleCoreOnly">${STATE.coreOnly ? "✓ 已折叠胶水/DTO" : "折叠胶水/DTO"}</button>
             <button class="btn btn-xs ${STATE.foldTests ? "btn-primary" : ""}" id="btnToggleFoldTests">${STATE.foldTests ? "✓ 单测规格清单" : "展开单测代码"}</button>
-            <button class="btn btn-xs ${STATE.unreadOnly ? "btn-primary" : ""}" id="btnToggleUnreadOnly">${STATE.unreadOnly ? "✓ 仅看未读" : "仅看未读"}</button>
             ${DATA.meta.hasPrevIndex ? `<button class="btn btn-xs ${STATE.prevOnly ? "btn-primary" : ""}" id="btnTogglePrevOnly">仅看本轮新增 (${DATA.meta.changedSincePrevCount})</button>` : ''}
           </div>
         </div>
@@ -4928,13 +5771,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   function bindGroupInteractions(main, group) {
     const gid = group.id;
-    const btnDone = document.getElementById("btnToggleGroupDone");
-    if (btnDone) btnDone.addEventListener("click", () => {
-      STATE.reviewedGroups[gid] = !STATE.reviewedGroups[gid];
-      if (STATE.reviewedGroups[gid]) group.hunkIds.forEach(id => { STATE.readHunks[id] = true; });
-      saveState();
-      renderAll();
-    });
 
     main.querySelectorAll("[data-set-gmode]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -4968,21 +5804,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
     });
 
-    main.querySelectorAll("[data-check-step]").forEach(chk => {
-      chk.addEventListener("change", () => {
-        const key = chk.getAttribute("data-check-step");
-        STATE.readSteps[key] = chk.checked;
-        const hids = (chk.getAttribute("data-step-hunks") || "").split(",").map(Number).filter(Boolean);
-        hids.forEach(hid => { STATE.readHunks[hid] = chk.checked; });
-        saveState();
-        renderAll();
-      });
-    });
-
     const toggleMap = [
       ["btnToggleCoreOnly", "coreOnly"],
       ["btnToggleFoldTests", "foldTests"],
-      ["btnToggleUnreadOnly", "unreadOnly"],
       ["btnTogglePrevOnly", "prevOnly"]
     ];
     for (const [elId, prop] of toggleMap) {
@@ -5011,15 +5835,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
     });
 
-    main.querySelectorAll("[data-toggle-read-hunk]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const hid = Number(btn.getAttribute("data-toggle-read-hunk"));
-        STATE.readHunks[hid] = !STATE.readHunks[hid];
-        saveState();
-        renderAll();
-      });
-    });
-
     main.querySelectorAll("[data-scroll-file]").forEach(btn => {
       btn.addEventListener("click", () => {
         const fp = btn.getAttribute("data-scroll-file");
@@ -5028,6 +5843,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const body = card.querySelector(".file-body");
           if (body) body.style.display = "";
           card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-step-file]").forEach(hdr => {
+      hdr.addEventListener("click", () => {
+        const key = hdr.getAttribute("data-toggle-step-file");
+        const block = hdr.closest(".step-file-block");
+        const nextCollapsed = !STATE.collapsedStepFiles[key];
+        STATE.collapsedStepFiles[key] = nextCollapsed;
+        saveState();
+        if (block) {
+          block.classList.toggle("collapsed", nextCollapsed);
+          const hint = hdr.querySelector(".meta-sub");
+          if (hint) {
+            const cnt = hint.getAttribute("data-hunk-cnt") || "";
+            hint.textContent = (cnt ? cnt + " 块 · " : "") + (nextCollapsed ? "已收起" : "点击收起");
+          }
         }
       });
     });
@@ -5112,7 +5945,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   // -------------------------------------------------------------------------
-  // 键盘快捷键（j/k 导航、r 标已读、w 切导读/Diff、n 下一个 AI 发现）
+  // 键盘快捷键（j/k 导航、w 切导读/Diff、n 下一个 AI 发现）
   // -------------------------------------------------------------------------
   let focusedHunkIdx = -1;
   let nextFindingCursor = 0;
@@ -5131,16 +5964,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const cur = anchors[focusedHunkIdx];
       cur.classList.add(cur.hasAttribute("data-step-card") ? "step-focused" : "hunk-active");
       cur.scrollIntoView({ behavior: "smooth", block: "center" });
-    } else if (e.key === "r" && focusedHunkIdx >= 0) {
-      const anchors = Array.from(document.querySelectorAll("[data-hunk-anchor]"));
-      const cur = anchors[focusedHunkIdx];
-      if (cur) {
-        const hid = Number(cur.getAttribute("data-hunk-anchor"));
-        STATE.readHunks[hid] = !STATE.readHunks[hid];
-        saveState();
-        renderAll();
-        toast(STATE.readHunks[hid] ? `已标记 Hunk #${hid} 为已读` : `已取消 Hunk #${hid} 已读`);
-      }
     } else if (e.key === "w" && STATE.activeTab.startsWith("group:")) {
       const gid = STATE.activeTab.slice(6);
       const g = DATA.groups.find(x => x.id === gid);
@@ -5225,6 +6048,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         .filter(c => !c.fixedInLoop && (STATE.aiDecisions[c.id] || {}).status === "rejected")
         .map(c => c.id),
       acknowledgedBehaviors: Object.keys(STATE.ackBehaviors).filter(k => STATE.ackBehaviors[k]),
+      acknowledgedImplicitDecisions: Object.keys(STATE.ackImplicit).filter(k => STATE.ackImplicit[k]),
       humanComments: STATE.humanComments,
       globalNote: (STATE.globalNote || "").trim()
     };
@@ -5260,6 +6084,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     renderTopbar();
     renderSidebar();
     if (STATE.activeTab === "overview") renderOverview();
+    else if (STATE.activeTab === "audit") renderAuditPage();
     else if (STATE.activeTab.startsWith("group:")) renderGroup(STATE.activeTab.slice(6));
     else renderOverview();
   }
