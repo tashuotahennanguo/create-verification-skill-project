@@ -13,6 +13,14 @@
         LIMIT 1
     </select>
 
+    <select id="sumRecentValidOrderAmountCents" resultType="java.lang.Long">
+        SELECT COALESCE(SUM(total_amount_cents), 0)
+        FROM t_order
+        WHERE user_id = #{userId}
+          AND status IN ('PENDING_PAYMENT', 'PAID')
+          AND created_at &gt;= #{since}
+    </select>
+
     <update id="updateStatusIfMatch">
         UPDATE t_order
         SET status = #{targetStatus}

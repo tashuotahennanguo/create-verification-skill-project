@@ -3,6 +3,7 @@ package com.company.orderhub.controller;
 import com.company.common.api.Result;
 import com.company.orderhub.config.UserContext;
 import com.company.orderhub.dto.CreateOrderRequest;
+import com.company.orderhub.dto.OrderPreviewResponse;
 import com.company.orderhub.dto.OrderTimelineItem;
 import com.company.orderhub.dto.PageResult;
 import com.company.orderhub.dto.RefundOrderRequest;
@@ -37,6 +38,11 @@ public class OrderController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request) {
         return Result.ok(orderService.createOrder(UserContext.getUserId(), idempotencyKey, request));
+    }
+
+    @PostMapping("/preview")
+    public Result<OrderPreviewResponse> previewOrder(@Valid @RequestBody CreateOrderRequest request) {
+        return Result.ok(orderService.previewOrder(UserContext.getUserId(), request));
     }
 
     @GetMapping

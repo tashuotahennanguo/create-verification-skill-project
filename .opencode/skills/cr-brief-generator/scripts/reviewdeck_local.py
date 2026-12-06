@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-reviewdeck_local.py (v2) — 零第三方依赖的本地交互式 Java Spec CR 审阅台生成器（Python 3 标准库）
+reviewdeck_local.py (v3) — 零第三方依赖的本地交互式 Java Spec CR 审阅台与导读卡生成器（Python 3 标准库）
 
 核心能力：
-1. index  子命令：确定性采集 git diff + 新增未跟踪文件，并对 Java 连续多方法大 Hunk 自动按方法边界
-                  做子 Hunk 拆分（标记 Class#method），使同一个类内不同功能的代码可拆分进不同功能组。
-2. render 子命令：校验 100% Hunk 覆盖率（漏分组自动兜底），将原始完整 Diff 与 review-data.json
-                  渲染为单文件离线 cr-review.html（含 Findings 索引、失败模式表、存量影响面、
-                  垂直功能调用链导览条、文件角色标签/折叠与一键复制 AI 修改指令）。
+1. init-base 子命令：锁定当前 Git HEAD 到 <CHANGE_DIR>/base.txt，防止中途提交导致 Diff 基线漂移。
+2. index     子命令：基于完整源码解析 Java 类/接口顶层方法结构，精准归属与拆分所有 Hunk（含仅修改方法内部
+                     几行、跨多方法修改及接口抽象方法），自动识别胶水/导入 Hunk，并嵌入新版本全文以支持
+                     离线「查看完整方法」与 GitHub 式上下 20 行展开。
+3. render    子命令：校验 100% Hunk 覆盖率、实读未改动上下文片段、git grep 检索全仓真实调用点、解析
+                     target/surefire-reports/TEST-*.xml 做实证分级（🔒 脚本核验 vs 🤖 AI 声明），同步产出
+                     单文件离线 cr-review.html（含决策收件箱、可点击 SVG 全景图、Walkthrough 导读、测试规格折
+                     叠、快捷键与 URL 锚点）与确定性 cr-brief.md。
 """
 
 from __future__ import annotations
@@ -17,9 +20,10 @@ import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 DEFAULT_EXCLUDE_PREFIXES = (
@@ -43,16 +47,26 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 JAVA_CONTROL_KEYWORDS = {
     "if", "else", "for", "while", "switch", "case", "catch", "return",
     "throw", "new", "try", "do", "assert", "synchronized", "super", "this",
+    "package", "import", "class", "interface", "enum", "record",
 }
 
-# 严格匹配类顶层方法声明：恰好 4 空格或 1 Tab 缩进（后紧跟非空白）+ 必带返回类型 + 方法名 + '('
-JAVA_METHOD_SIG_RE = re.compile(
-    r"^(?: {4}|\t)(?=\S)"
-    r"(?:(?:public|protected|private|static|final|synchronized|abstract|default|native)\s+)*"
-    r"(?:<[^<>]+>\s+)?"
-    r"(?P<ret>[A-Za-z_$][\w$<>\[\]?.,\s]*?)\s+"
-    r"(?P<name>[a-zA-Z_$][\w$]*)\s*\([^;]*$"
+JAVA_TYPE_DECL_RE = re.compile(
+    r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)\b"
 )
+
+AC_ID_RE = re.compile(r"\bAC-\d+\b")
+DISPLAY_NAME_RE = re.compile(r'@DisplayName\s*\(\s*"([^"]+)"\s*\)')
+
+# 允许单行或多行拼接后的类/接口顶层方法签名（含构造器与接口方法）
+JAVA_FULL_METHOD_SIG_RE = re.compile(
+    r"^\s*"
+    r"(?:(?:public|protected|private|static|final|synchronized|abstract|default|native|strictfp)\s+)*"
+    r"(?:<[^<>]+>\s+)?"
+    r"(?:(?P<ret>[A-Za-z_$][\w$<>\[\]?.,\s]*?)\s+)?"
+    r"(?P<name>[A-Za-z_$][\w$]*)\s*\("
+)
+
+MAX_EMBED_FILE_LINES = 3000
 
 
 def run_git(repo: Path, args: List[str]) -> Tuple[int, str, str]:
@@ -99,33 +113,345 @@ def is_binary_file(full_path: Path) -> bool:
         return True
 
 
-def detect_java_method_name(line_text: str) -> Optional[str]:
-    """严格判断一行是否为 Java 类顶层方法声明（4 空格或 1 Tab 缩进且含返回类型），返回方法名。"""
-    if not line_text or line_text.lstrip().startswith(("//", "/*", "*", "@")):
+def is_test_path(rel_path: str) -> bool:
+    norm = normalize_rel_path(rel_path).lower()
+    return "/src/test/" in f"/{norm}" or norm.endswith("test.java") or norm.endswith("tests.java")
+
+
+# ---------------------------------------------------------------------------
+# Java 完整源码结构解析（解决“方法内部局部修改无法归属”与“接口/多方法大 Hunk 误拆”问题）
+# ---------------------------------------------------------------------------
+
+def _strip_java_comments_and_strings(lines: List[str]) -> List[str]:
+    """保持行数和大致结构不变，将注释与字符串字面量替换为空格，便于准确统计大括号与括号深度。"""
+    cleaned: List[str] = []
+    in_block = False
+    for raw in lines:
+        out: List[str] = []
+        i = 0
+        n = len(raw)
+        in_str: Optional[str] = None
+        while i < n:
+            ch = raw[i]
+            nxt = raw[i + 1] if i + 1 < n else ""
+            if in_block:
+                if ch == "*" and nxt == "/":
+                    out.append("  ")
+                    in_block = False
+                    i += 2
+                else:
+                    out.append(" ")
+                    i += 1
+            elif in_str is not None:
+                if ch == "\\" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                elif ch == in_str:
+                    out.append(" ")
+                    in_str = None
+                    i += 1
+                else:
+                    out.append(" ")
+                    i += 1
+            else:
+                if ch == "/" and nxt == "/":
+                    out.append(" " * (n - i))
+                    break
+                if ch == "/" and nxt == "*":
+                    out.append("  ")
+                    in_block = True
+                    i += 2
+                elif ch in ('"', "'"):
+                    out.append(" ")
+                    in_str = ch
+                    i += 1
+                else:
+                    out.append(ch)
+                    i += 1
+        cleaned.append("".join(out))
+    return cleaned
+
+
+def _extract_method_name_from_header(header_text: str, class_name: str, is_interface: bool) -> Optional[str]:
+    """从清洗后的声明头（不含方法体）识别 Java 类/接口顶层方法或构造器名称。"""
+    s = " ".join(header_text.strip().split())
+    if not s or "(" not in s:
         return None
-    stripped = line_text.strip()
-    if stripped.endswith(";") or "=" in stripped.split("(", 1)[0]:
+    before_paren = s.split("(", 1)[0].strip()
+    if "=" in before_paren or ";" in before_paren or "->" in s:
         return None
-    m = JAVA_METHOD_SIG_RE.match(line_text)
+    if JAVA_TYPE_DECL_RE.search(before_paren):
+        return None
+    m = JAVA_FULL_METHOD_SIG_RE.match(s)
     if not m:
         return None
-    ret_head = m.group("ret").strip().split()[0]
     name = m.group("name")
-    if ret_head in JAVA_CONTROL_KEYWORDS or name in JAVA_CONTROL_KEYWORDS:
+    ret = (m.group("ret") or "").strip()
+    if name in JAVA_CONTROL_KEYWORDS:
         return None
-    # 返回类型不能包含非法语句运算符
-    if any(ch in m.group("ret") for ch in ("(", ")", ";", "=", ":", "->")):
-        return None
-    before_name = line_text[: m.start("name")].rstrip()
-    if before_name.endswith("."):
-        return None
+    if ret:
+        ret_head = ret.split()[0]
+        if ret_head in JAVA_CONTROL_KEYWORDS:
+            return None
+        if any(ch in ret for ch in ("(", ")", ";", "=", ":", "->")):
+            return None
+    else:
+        # 无返回类型只能是构造器（非接口且与类名一致）
+        if is_interface or name != class_name:
+            return None
     return name
+
+
+def _find_preamble_start(raw_lines: List[str], sig_idx: int, min_idx: int) -> Tuple[int, bool, str, List[str]]:
+    """向上归并紧贴方法签名的注解、@Test、@DisplayName 与单行/Javadoc 注释，返回 0-based start_idx。"""
+    start_idx = sig_idx
+    is_test = False
+    display_name = ""
+    ac_ids: List[str] = []
+    j = sig_idx - 1
+    in_javadoc = False
+    ann_paren_depth = 0
+
+    while j >= min_idx:
+        raw = raw_lines[j]
+        st = raw.strip()
+        if not st:
+            break
+        if in_javadoc:
+            start_idx = j
+            ac_ids.extend(AC_ID_RE.findall(raw))
+            if st.startswith("/*"):
+                in_javadoc = False
+            j -= 1
+            continue
+        if st.endswith("*/"):
+            in_javadoc = True
+            start_idx = j
+            ac_ids.extend(AC_ID_RE.findall(raw))
+            if st.startswith("/*"):
+                in_javadoc = False
+            j -= 1
+            continue
+        # 多行注解收尾向上追溯
+        if ann_paren_depth > 0:
+            start_idx = j
+            ann_paren_depth += st.count(")") - st.count("(")
+            if st.startswith("@"):
+                ann_paren_depth = 0
+                if re.match(r"^@(?:Test|ParameterizedTest|RepeatedTest)\b", st):
+                    is_test = True
+                dm = DISPLAY_NAME_RE.search(raw)
+                if dm:
+                    display_name = dm.group(1)
+                    ac_ids.extend(AC_ID_RE.findall(display_name))
+            j -= 1
+            continue
+        if st.startswith("@"):
+            start_idx = j
+            if re.match(r"^@(?:Test|ParameterizedTest|RepeatedTest)\b", st):
+                is_test = True
+            dm = DISPLAY_NAME_RE.search(raw)
+            if dm:
+                display_name = dm.group(1)
+                ac_ids.extend(AC_ID_RE.findall(display_name))
+            j -= 1
+            continue
+        if st.startswith("//"):
+            start_idx = j
+            ac_ids.extend(AC_ID_RE.findall(raw))
+            j -= 1
+            continue
+        # 可能是多行注解的尾行（如 `})`, `")`)
+        if st.endswith(")") and st.count(")") > st.count("("):
+            # 向上探测几行看是否以 @ 开头
+            probe = j - 1
+            bal = st.count(")") - st.count("(")
+            found_at = False
+            while probe >= min_idx and (j - probe) <= 12:
+                pst = raw_lines[probe].strip()
+                bal += pst.count(")") - pst.count("(")
+                if pst.startswith("@") and bal <= 0:
+                    found_at = True
+                    break
+                probe -= 1
+            if found_at:
+                start_idx = j
+                ann_paren_depth = st.count(")") - st.count("(")
+                j -= 1
+                continue
+        break
+
+    dedup_ac = sorted(set(ac_ids), key=lambda x: int(x.split("-")[1]))
+    return start_idx, is_test, display_name, dedup_ac
+
+
+def parse_java_file_structure(raw_lines: List[str], fallback_class: str) -> List[Dict[str, Any]]:
+    """解析完整 Java 源码文件，返回顶层类/接口内所有方法（1-based 行号区间）。"""
+    if not raw_lines:
+        return []
+    cleaned = _strip_java_comments_and_strings(raw_lines)
+    n = len(raw_lines)
+
+    class_name = fallback_class
+    is_interface = False
+    type_body_start = -1
+    brace_depth = 0
+
+    for idx in range(n):
+        c = cleaned[idx]
+        tm = JAVA_TYPE_DECL_RE.search(c)
+        if tm and brace_depth == 0:
+            class_name = tm.group(1)
+            is_interface = bool(re.search(r"\binterface\s+" + re.escape(class_name) + r"\b", c))
+        if "{" in c and type_body_start < 0 and brace_depth == 0:
+            if tm or (idx > 0 and any(JAVA_TYPE_DECL_RE.search(cleaned[k]) for k in range(max(0, idx - 4), idx + 1))):
+                type_body_start = idx + 1
+        brace_depth += c.count("{") - c.count("}")
+        if type_body_start >= 0:
+            break
+
+    if type_body_start < 0:
+        return []
+
+    methods: List[Dict[str, Any]] = []
+    brace_depth = 1
+    i = type_body_start
+    last_member_end_idx = type_body_start  # 0-based
+
+    while i < n and brace_depth >= 1:
+        c = cleaned[i]
+        stripped = c.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        if brace_depth == 1:
+            # 跳过顶层注解行本身（它将在找到方法签名后由 _find_preamble_start 向上归并）
+            if stripped.startswith("@"):
+                p_bal = c.count("(") - c.count(")")
+                i += 1
+                while i < n and p_bal > 0:
+                    p_bal += cleaned[i].count("(") - cleaned[i].count(")")
+                    i += 1
+                continue
+
+            if stripped == "}":
+                brace_depth -= 1
+                i += 1
+                continue
+
+            # 收集一个顶层成员声明直到遇到 '{' 或 ';'（跳过跨行参数列表）
+            sig_start = i
+            buf_parts: List[str] = []
+            paren_depth = 0
+            term_char = ""
+            j = i
+            while j < n:
+                cj = cleaned[j]
+                buf_parts.append(cj)
+                for ch in cj:
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth = max(0, paren_depth - 1)
+                    elif paren_depth == 0 and ch in ("{", ";"):
+                        term_char = ch
+                        break
+                if term_char:
+                    break
+                j += 1
+
+            header_joined = " ".join(buf_parts)
+            # 截断到第一个顶层 { 或 ; 之前
+            cut_pos = header_joined.find(term_char) if term_char else len(header_joined)
+            header_only = header_joined[:cut_pos]
+
+            mname = _extract_method_name_from_header(header_only, class_name, is_interface)
+
+            if term_char == "{":
+                # 追踪匹配大括号找到成员结束行
+                end_idx = j
+                d = brace_depth
+                for k in range(sig_start, n):
+                    d += cleaned[k].count("{") - cleaned[k].count("}")
+                    if k >= j and d == 1:
+                        end_idx = k
+                        break
+                else:
+                    end_idx = n - 1
+                    d = 1
+
+                if mname:
+                    p_start, is_test, disp, ac_ids = _find_preamble_start(raw_lines, sig_start, last_member_end_idx)
+                    methods.append({
+                        "name": mname,
+                        "symbol": f"{class_name}#{mname}",
+                        "startLine": p_start + 1,
+                        "sigLine": sig_start + 1,
+                        "endLine": end_idx + 1,
+                        "isTest": is_test,
+                        "displayName": disp,
+                        "acIds": ac_ids,
+                    })
+                brace_depth = d
+                last_member_end_idx = end_idx + 1
+                i = end_idx + 1
+                continue
+            elif term_char == ";":
+                if mname:
+                    p_start, is_test, disp, ac_ids = _find_preamble_start(raw_lines, sig_start, last_member_end_idx)
+                    methods.append({
+                        "name": mname,
+                        "symbol": f"{class_name}#{mname}",
+                        "startLine": p_start + 1,
+                        "sigLine": sig_start + 1,
+                        "endLine": j + 1,
+                        "isTest": is_test,
+                        "displayName": disp,
+                        "acIds": ac_ids,
+                    })
+                last_member_end_idx = j + 1
+                i = j + 1
+                continue
+            else:
+                i = j + 1
+                continue
+        else:
+            brace_depth += c.count("{") - c.count("}")
+            i += 1
+
+    return methods
+
+
+def is_boilerplate_hunk(hunk: Dict[str, Any], fpath: str, symbol: str) -> bool:
+    """判断 hunk 是否仅为 package/import/空行/纯字段声明等低信号胶水改动。"""
+    changed = [ln["text"].strip() for ln in hunk.get("lines", []) if ln["type"] != "ctx"]
+    if not changed:
+        return True
+    non_empty = [t for t in changed if t]
+    if not non_empty:
+        return True
+    if fpath.endswith(".java"):
+        # 纯 package / import
+        if all(t.startswith(("package ", "import ")) for t in non_empty):
+            return True
+        # 若没有归属到任何方法（类级别字段/注解/常量）且不含控制流/方法调用
+        if not symbol or "(fields/preamble)" in symbol:
+            field_like = all(
+                t.startswith(("@", "//", "/*", "*", "private ", "protected ", "public ", "static ", "final "))
+                and "{" not in t
+                for t in non_empty
+            )
+            if field_like:
+                return True
+    return False
 
 
 def rebuild_hunk_metadata(
     base_hunk: Dict[str, Any],
     sub_lines: List[Dict[str, Any]],
     symbol: str,
+    method_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     old_nums = [ln["oldLine"] for ln in sub_lines if ln["oldLine"] is not None]
     new_nums = [ln["newLine"] for ln in sub_lines if ln["newLine"] is not None]
@@ -137,7 +463,7 @@ def rebuild_hunk_metadata(
     deletions = sum(1 for ln in sub_lines if ln["type"] == "del")
     sec = symbol or base_hunk.get("section", "")
     header = f"@@ -{old_start},{old_count} +{new_start},{new_count} @@" + (f" {sec}" if sec else "")
-    return {
+    res = {
         "id": base_hunk["id"],
         "file": base_hunk["file"],
         "header": header,
@@ -150,120 +476,159 @@ def rebuild_hunk_metadata(
         "additions": additions,
         "deletions": deletions,
         "lines": sub_lines,
+        "isBoilerplate": False,
     }
+    if method_meta:
+        res["methodRange"] = [method_meta["startLine"], method_meta["endLine"]]
+        res["isTestMethod"] = bool(method_meta.get("isTest"))
+        if method_meta.get("displayName"):
+            res["displayName"] = method_meta["displayName"]
+        if method_meta.get("acIds"):
+            res["acIds"] = method_meta["acIds"]
+    res["isBoilerplate"] = is_boilerplate_hunk(res, base_hunk["file"], symbol)
+    return res
 
 
-def split_java_hunk_by_methods(hunk: Dict[str, Any]) -> List[Dict[str, Any]]:
+def split_and_attribute_java_hunk(
+    hunk: Dict[str, Any],
+    methods: List[Dict[str, Any]],
+    split_methods: bool = True,
+) -> List[Dict[str, Any]]:
     """
-    对 .java 文件中的大 Hunk 按类顶层方法边界做子切分：
-    - 把紧邻方法声明前的同缩进注解（@Transactional/@PostMapping/@Test 等）与 Javadoc 归属到该方法；
-    - 单 Hunk 内包含 >=2 个顶层方法时自动切分为多个独立子 Hunk 并标注 Class#method；
-    - 仅包含 1 个方法时也自动填充 symbol 字段便于分组阅读。
+    利用完整 Java 源码的 methods 表精准归属并拆分 Hunk：
+    - 只修改方法内部几行时，准确归属为 Class#method 并记录 methodRange（支持一键展开完整方法）；
+    - 一个 Hunk 跨多个方法（即使方法签名本身未改动）时，按方法边界拆分为多个子 Hunk；
+    - 无方法归属的导入/字段修改归为 preamble 并自动标记 isBoilerplate。
     """
     fpath = hunk.get("file", "")
-    if not fpath.endswith(".java"):
+    lines = hunk.get("lines", [])
+    if not fpath.endswith(".java") or not lines:
         hunk.setdefault("symbol", "")
+        hunk["isBoilerplate"] = is_boilerplate_hunk(hunk, fpath, hunk.get("symbol", ""))
         return [hunk]
 
     class_name = Path(fpath).stem
-    lines = hunk.get("lines", [])
-    if not lines:
-        hunk.setdefault("symbol", "")
-        return [hunk]
+    if not methods:
+        # 纯字段 DTO / Entity 类（无顶层方法）
+        changed_txt = [ln["text"].strip() for ln in lines if ln["type"] != "ctx" and ln["text"].strip()]
+        has_imp = bool(changed_txt) and all(t.startswith(("package ", "import ")) for t in changed_txt)
+        sym = f"{class_name} (imports)" if has_imp else f"{class_name} (fields)"
+        return [rebuild_hunk_metadata(hunk, lines, sym, None)]
 
-    # 仅采集新增或修改过的顶层方法声明（跳过纯上下文行里恰好路过的老方法签名）
-    method_starts: List[Tuple[int, str]] = []
+    def lookup_method(line_no: Optional[int]) -> Optional[Dict[str, Any]]:
+        if line_no is None:
+            return None
+        for m in methods:
+            if m["startLine"] <= line_no <= m["endLine"]:
+                return m
+        return None
+
+    # 为 hunk 中每一行分配归属方法（del 行继承其紧邻的下一条或上一条有 newLine 的行）
+    owners: List[Optional[Dict[str, Any]]] = [lookup_method(ln["newLine"]) for ln in lines]
+    for idx in range(len(lines)):
+        if lines[idx]["newLine"] is None and owners[idx] is None:
+            # 优先向后看，再向前看
+            nxt = next((owners[k] for k in range(idx + 1, len(lines)) if lines[k]["newLine"] is not None), None)
+            prv = next((owners[k] for k in range(idx - 1, -1, -1) if lines[k]["newLine"] is not None), None)
+            owners[idx] = nxt or prv
+
+    # 找所有存在实质改动（add/del）的行涉及的不同方法（按出现顺序）
+    changed_symbols_order: List[str] = []
+    method_by_sym: Dict[str, Dict[str, Any]] = {}
     for idx, ln in enumerate(lines):
-        if ln["type"] != "add":
+        if ln["type"] == "ctx":
             continue
-        mname = detect_java_method_name(ln["text"])
-        if not mname:
-            continue
-        # 向前归并紧贴本方法的注解、单行注释与 Javadoc 块
-        start_idx = idx
-        j = idx - 1
-        in_javadoc = False
-        while j >= 0:
-            t = lines[j]["text"]
-            st = t.strip()
-            if not st:
-                break
-            if st.endswith("*/") and not in_javadoc:
-                in_javadoc = True
-                start_idx = j
-                if st.startswith("/*"):
-                    in_javadoc = False
-                j -= 1
-                continue
-            if in_javadoc:
-                start_idx = j
-                if st.startswith("/*"):
-                    in_javadoc = False
-                j -= 1
-                continue
-            if (t.startswith("    ") or t.startswith("\t")) and (st.startswith("@") or st.startswith("//")):
-                start_idx = j
-                j -= 1
-                continue
-            break
-        if method_starts and start_idx <= method_starts[-1][0]:
-            continue
-        method_starts.append((start_idx, f"{class_name}#{mname}"))
+        m = owners[idx]
+        sym = m["symbol"] if m else ""
+        if sym and sym not in method_by_sym:
+            changed_symbols_order.append(sym)
+            method_by_sym[sym] = m
 
-    if not method_starts:
-        hunk.setdefault("symbol", "")
-        return [hunk]
+    # 不切分模式 或 仅归属到 0/1 个方法
+    if not split_methods or len(changed_symbols_order) <= 1:
+        if len(changed_symbols_order) == 1:
+            sym = changed_symbols_order[0]
+            return [rebuild_hunk_metadata(hunk, lines, sym, method_by_sym[sym])]
+        # 没有任何方法有实质改动（如纯 import / 类字段）
+        has_pkg_or_imp = all(
+            ln["text"].strip().startswith(("package ", "import ")) or not ln["text"].strip()
+            for ln in lines if ln["type"] != "ctx"
+        )
+        sym = f"{class_name} (imports)" if has_pkg_or_imp else f"{class_name} (fields/preamble)"
+        return [rebuild_hunk_metadata(hunk, lines, sym, None)]
 
-    if len(method_starts) == 1:
-        hunk["symbol"] = method_starts[0][1]
-        if not hunk.get("section") or hunk["section"].startswith(("public class", "class ")):
-            hunk["section"] = method_starts[0][1]
-            hunk["header"] = (
-                f"@@ -{hunk['oldStart']},{hunk['oldCount']} +{hunk['newStart']},{hunk['newCount']} @@ "
-                f"{method_starts[0][1]}"
-            )
-        return [hunk]
-
-    # 构建切分区间：第 1 个方法前若只有无改动上下文行，合并进第 1 个方法；若有实质改动则保留为前缀块
-    segments: List[Tuple[int, int, str]] = []
-    first_start = method_starts[0][0]
-    prefix_has_change = any(lines[k]["type"] != "ctx" for k in range(0, first_start))
-    if first_start > 0 and prefix_has_change:
-        segments.append((0, first_start, f"{class_name} (fields/preamble)"))
-        seg_start_0 = first_start
-    else:
-        seg_start_0 = 0
-
-    for idx_m, (m_start, sym) in enumerate(method_starts):
-        s_begin = seg_start_0 if idx_m == 0 else m_start
-        s_end = method_starts[idx_m + 1][0] if idx_m + 1 < len(method_starts) else len(lines)
-        # 去掉末尾多余纯空行（把紧邻下个方法前的空行归到前一块末尾或保持干净）
-        segments.append((s_begin, s_end, sym))
+    # 多个方法在同一 Hunk 内被改动：按连续 owner 区间切分，丢弃纯上下文尾块或合并到邻块
+    raw_segments: List[Tuple[int, int, Optional[Dict[str, Any]]]] = []
+    cur_start = 0
+    cur_owner = owners[0]
+    for idx in range(1, len(lines)):
+        o = owners[idx]
+        cur_key = cur_owner["symbol"] if cur_owner else ""
+        new_key = o["symbol"] if o else ""
+        if new_key != cur_key:
+            raw_segments.append((cur_start, idx, cur_owner))
+            cur_start = idx
+            cur_owner = o
+    raw_segments.append((cur_start, len(lines), cur_owner))
 
     sub_hunks: List[Dict[str, Any]] = []
-    for s_begin, s_end, sym in segments:
-        chunk_lines = lines[s_begin:s_end]
-        if not chunk_lines:
-            continue
-        has_change = any(ln["type"] != "ctx" for ln in chunk_lines)
-        if not has_change:
+    pending_prefix_lines: List[Dict[str, Any]] = []
+
+    for s_begin, s_end, owner in raw_segments:
+        seg_lines = lines[s_begin:s_end]
+        has_nonblank_change = any(ln["type"] != "ctx" and ln["text"].strip() for ln in seg_lines)
+        if not has_nonblank_change:
+            # 纯上下文行或方法间的纯空行分隔符：附到前一块尾部（或暂存给下一块），绝不拆出无意义的 1 行空 hunk
             if sub_hunks:
-                # 合并纯上下文尾行到上一个子 hunk，避免产生零改动子块
-                merged_lines = sub_hunks[-1]["lines"] + chunk_lines
-                sub_hunks[-1] = rebuild_hunk_metadata(hunk, merged_lines, sub_hunks[-1]["symbol"])
+                # 仅保留紧邻前块结束的纯空行/最多 2 行非空上下文
+                if owner is None:
+                    keep = seg_lines if all(not ln["text"].strip() for ln in seg_lines) else seg_lines[:2]
+                    merged = sub_hunks[-1]["lines"] + keep
+                    m_sym = sub_hunks[-1]["symbol"]
+                    sub_hunks[-1] = rebuild_hunk_metadata(hunk, merged, m_sym, method_by_sym.get(m_sym))
+            else:
+                pending_prefix_lines.extend(seg_lines[-2:])
             continue
-        sub_hunks.append(rebuild_hunk_metadata(hunk, chunk_lines, sym))
+
+        if pending_prefix_lines:
+            seg_lines = pending_prefix_lines + seg_lines
+            pending_prefix_lines = []
+
+        if owner is not None:
+            sym = owner["symbol"]
+            sub_hunks.append(rebuild_hunk_metadata(hunk, seg_lines, sym, owner))
+        else:
+            nonblank_chg = [ln["text"].strip() for ln in seg_lines if ln["type"] != "ctx" and ln["text"].strip()]
+            has_imp = bool(nonblank_chg) and all(t.startswith(("package ", "import ")) for t in nonblank_chg)
+            sym = f"{class_name} (imports)" if has_imp else f"{class_name} (fields/preamble)"
+            sub_hunks.append(rebuild_hunk_metadata(hunk, seg_lines, sym, None))
 
     return sub_hunks if sub_hunks else [hunk]
 
 
+def load_file_lines_and_methods(repo: Path, rel_path: str) -> Tuple[List[str], List[Dict[str, Any]]]:
+    full_path = repo / rel_path
+    if not full_path.is_file() or is_binary_file(full_path):
+        return [], []
+    try:
+        raw_lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return [], []
+    methods: List[Dict[str, Any]] = []
+    if rel_path.endswith(".java"):
+        methods = parse_java_file_structure(raw_lines, Path(rel_path).stem)
+    embedded = raw_lines if len(raw_lines) <= MAX_EMBED_FILE_LINES else []
+    return embedded, methods
+
+
 def parse_unified_diff(
+    repo: Path,
     diff_text: str,
     exclude_prefixes: Tuple[str, ...],
     start_hunk_id: int = 1,
     split_methods: bool = True,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """解析 git unified diff 为结构化文件与 hunk 列表（支持 Java 方法级子拆分）。"""
+    """解析 git unified diff，结合完整源码精准标注/拆分 Java 方法并嵌入全文上下文。"""
     files: List[Dict[str, Any]] = []
     lines = diff_text.splitlines()
     i = 0
@@ -279,7 +644,7 @@ def parse_unified_diff(
         new_path = ""
         status = "MODIFIED"
         is_binary = False
-        file_hunks: List[Dict[str, Any]] = []
+        raw_hunks: List[Dict[str, Any]] = []
 
         header_match = re.match(r"^diff --git a/(.+) b/(.+)$", line)
         if header_match:
@@ -336,39 +701,24 @@ def parse_unified_diff(
                 while i < n and not lines[i].startswith("diff --git ") and not lines[i].startswith("@@ "):
                     hl = lines[i]
                     if hl.startswith("+") and not hl.startswith("+++"):
-                        hunk_lines.append({
-                            "type": "add",
-                            "oldLine": None,
-                            "newLine": new_ln,
-                            "text": hl[1:],
-                        })
+                        hunk_lines.append({"type": "add", "oldLine": None, "newLine": new_ln, "text": hl[1:]})
                         new_ln += 1
                         add_cnt += 1
                     elif hl.startswith("-") and not hl.startswith("---"):
-                        hunk_lines.append({
-                            "type": "del",
-                            "oldLine": old_ln,
-                            "newLine": None,
-                            "text": hl[1:],
-                        })
+                        hunk_lines.append({"type": "del", "oldLine": old_ln, "newLine": None, "text": hl[1:]})
                         old_ln += 1
                         del_cnt += 1
                     elif hl.startswith("\\ No newline at end of file"):
                         pass
                     else:
                         text = hl[1:] if hl.startswith(" ") else hl
-                        hunk_lines.append({
-                            "type": "ctx",
-                            "oldLine": old_ln,
-                            "newLine": new_ln,
-                            "text": text,
-                        })
+                        hunk_lines.append({"type": "ctx", "oldLine": old_ln, "newLine": new_ln, "text": text})
                         old_ln += 1
                         new_ln += 1
                     i += 1
 
                 rel = normalize_rel_path(new_path or old_path)
-                raw_hunk = {
+                raw_hunks.append({
                     "id": 0,
                     "file": rel,
                     "header": cur,
@@ -381,19 +731,20 @@ def parse_unified_diff(
                     "additions": add_cnt,
                     "deletions": del_cnt,
                     "lines": hunk_lines,
-                }
-                if split_methods:
-                    file_hunks.extend(split_java_hunk_by_methods(raw_hunk))
-                else:
-                    file_hunks.append(raw_hunk)
+                })
             else:
                 i += 1
 
         rel_path = normalize_rel_path(new_path or old_path)
         if should_exclude(rel_path, exclude_prefixes) or is_binary:
             continue
-        if not file_hunks and status != "RENAMED":
+        if not raw_hunks and status != "RENAMED":
             continue
+
+        new_lines, methods = ([], []) if status == "DELETED" else load_file_lines_and_methods(repo, rel_path)
+        file_hunks: List[Dict[str, Any]] = []
+        for rh in raw_hunks:
+            file_hunks.extend(split_and_attribute_java_hunk(rh, methods, split_methods=split_methods))
 
         files.append({
             "path": rel_path,
@@ -401,6 +752,8 @@ def parse_unified_diff(
             "status": status,
             "additions": sum(h["additions"] for h in file_hunks),
             "deletions": sum(h["deletions"] for h in file_hunks),
+            "methods": methods,
+            "newLines": new_lines,
             "hunks": file_hunks,
         })
 
@@ -430,6 +783,8 @@ def build_untracked_file_entry(
     raw_lines = content.splitlines()
     if not raw_lines:
         raw_lines = [""]
+    methods = parse_java_file_structure(raw_lines, Path(rel_path).stem) if rel_path.endswith(".java") else []
+
     hunk_lines = [
         {"type": "add", "oldLine": None, "newLine": idx + 1, "text": txt}
         for idx, txt in enumerate(raw_lines)
@@ -447,11 +802,14 @@ def build_untracked_file_entry(
         "additions": len(raw_lines),
         "deletions": 0,
         "lines": hunk_lines,
+        "isBoilerplate": False,
     }
-    # 新建小型 DTO/VO 类（<= 60 行）保留整文件单 hunk 方便阅读；大型新类按方法拆分
-    if split_methods and len(raw_lines) > 60:
-        hunks = split_java_hunk_by_methods(raw_hunk)
+    if split_methods and len(raw_lines) > 60 and methods:
+        hunks = split_and_attribute_java_hunk(raw_hunk, methods, split_methods=True)
     else:
+        if len(methods) == 1:
+            raw_hunk["symbol"] = methods[0]["symbol"]
+            raw_hunk["methodRange"] = [methods[0]["startLine"], methods[0]["endLine"]]
         hunks = [raw_hunk]
 
     seq = start_hunk_id
@@ -465,9 +823,29 @@ def build_untracked_file_entry(
         "status": "ADDED",
         "additions": sum(h["additions"] for h in hunks),
         "deletions": 0,
+        "methods": methods,
+        "newLines": raw_lines if len(raw_lines) <= MAX_EMBED_FILE_LINES else [],
         "hunks": hunks,
     }
     return entry, seq
+
+
+# ---------------------------------------------------------------------------
+# 子命令：init-base 与 index
+# ---------------------------------------------------------------------------
+
+def cmd_init_base(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    rc, sha_out, err = run_git(repo, ["rev-parse", "HEAD"])
+    if rc != 0:
+        print(f"[ERROR] git rev-parse HEAD failed: {err}", file=sys.stderr)
+        return 1
+    sha = sha_out.strip()
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(sha + "\n", encoding="utf-8")
+    print(json.dumps({"status": "OK", "baseCommit": sha, "baseFile": str(out_path)}, ensure_ascii=False))
+    return 0
 
 
 def cmd_index(args: argparse.Namespace) -> int:
@@ -477,6 +855,14 @@ def cmd_index(args: argparse.Namespace) -> int:
         exclude_prefixes = exclude_prefixes + tuple(args.exclude)
 
     base_ref = args.base
+    if not base_ref and args.base_file:
+        bf = Path(args.base_file)
+        if bf.is_file():
+            for ln in bf.read_text(encoding="utf-8-sig").splitlines():
+                if ln.strip():
+                    base_ref = ln.strip()
+                    break
+
     if base_ref:
         rc, diff_out, diff_err = run_git(repo, ["diff", "--unified=3", "--no-color", base_ref])
     else:
@@ -496,7 +882,7 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     split_methods = not args.no_method_split
     files, next_hunk_id = parse_unified_diff(
-        diff_out, exclude_prefixes, start_hunk_id=1, split_methods=split_methods
+        repo, diff_out, exclude_prefixes, start_hunk_id=1, split_methods=split_methods
     )
     seen_paths = {f["path"] for f in files}
 
@@ -516,17 +902,23 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     _, branch_out, _ = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
     _, commit_out, _ = run_git(repo, ["rev-parse", "--short", "HEAD"])
+    base_short = ""
+    if base_ref:
+        rc_b, b_out, _ = run_git(repo, ["rev-parse", "--short", base_ref])
+        base_short = b_out.strip() if rc_b == 0 else base_ref
 
     total_hunks = sum(len(f["hunks"]) for f in files)
     total_add = sum(f["additions"] for f in files)
     total_del = sum(f["deletions"] for f in files)
 
     index_payload = {
+        "schemaVersion": 3,
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "repo": repo.name,
         "branch": branch_out.strip() or "unknown",
         "headCommit": commit_out.strip() or "unknown",
         "baseRef": base_ref or "HEAD",
+        "baseCommit": base_short or commit_out.strip() or "HEAD",
         "methodSplitEnabled": split_methods,
         "stats": {
             "files": len(files),
@@ -542,7 +934,7 @@ def cmd_index(args: argparse.Namespace) -> int:
     out_path.write_text(json.dumps(index_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     summary_lines = [
-        f"# Diff Hunk Index ({index_payload['repo']} @ {index_payload['branch']} {index_payload['headCommit']})",
+        f"# Diff Hunk Index v3 ({index_payload['repo']} @ {index_payload['branch']} base={index_payload['baseCommit']} head={index_payload['headCommit']})",
         f"# Files: {len(files)} | Hunks: {total_hunks} | +{total_add} / -{total_del} | MethodSplit: {split_methods}",
         "",
     ]
@@ -551,9 +943,10 @@ def cmd_index(args: argparse.Namespace) -> int:
         for h in f["hunks"]:
             end_new = h["newStart"] + max(h["newCount"] - 1, 0)
             tag = h.get("symbol") or h.get("section") or ""
+            bp = " [boilerplate]" if h.get("isBoilerplate") else ""
             sec = f" | {tag}" if tag else ""
             summary_lines.append(
-                f"  HUNK #{h['id']}: L{h['newStart']}-L{end_new} (+{h['additions']}/-{h['deletions']}){sec}"
+                f"  HUNK #{h['id']}: L{h['newStart']}-L{end_new} (+{h['additions']}/-{h['deletions']}){sec}{bp}"
             )
     summary_text = "\n".join(summary_lines) + "\n"
 
@@ -566,12 +959,393 @@ def cmd_index(args: argparse.Namespace) -> int:
         "status": "OK",
         "indexPath": str(out_path),
         "summaryPath": str(args.summary) if args.summary else None,
+        "baseCommit": index_payload["baseCommit"],
         "stats": index_payload["stats"],
     }, ensure_ascii=False))
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Render 阶段确定性增强：Surefire 核验、git grep 影响面、未改动上下文实读、Markdown 渲染
+# ---------------------------------------------------------------------------
+
+def resolve_repo_root(repo_arg: Optional[str], fallback_path: Path) -> Path:
+    if repo_arg:
+        return Path(repo_arg).resolve()
+    cur = fallback_path.resolve().parent
+    for _ in range(8):
+        if (cur / ".git").exists():
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return Path.cwd().resolve()
+
+
+def parse_surefire_reports(repo: Path) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """扫描仓库下所有 target/surefire-reports/TEST-*.xml，返回汇总与按类名#方法名索引的实测结果。"""
+    xml_files = sorted(repo.rglob("target/surefire-reports/TEST-*.xml"))
+    suites: List[Dict[str, Any]] = []
+    by_key: Dict[str, Dict[str, Any]] = {}
+    total = failures = errors = skipped = 0
+    total_time = 0.0
+    latest_mtime = 0.0
+
+    for xf in xml_files:
+        try:
+            stat = xf.stat()
+            if stat.st_mtime > latest_mtime:
+                latest_mtime = stat.st_mtime
+            tree = ET.parse(xf)
+            root = tree.getroot()
+        except Exception:
+            continue
+
+        s_name = root.attrib.get("name", xf.stem)
+        s_simple = s_name.split(".")[-1]
+        s_tests = int(root.attrib.get("tests", "0") or 0)
+        s_fail = int(root.attrib.get("failures", "0") or 0)
+        s_err = int(root.attrib.get("errors", "0") or 0)
+        s_skip = int(root.attrib.get("skipped", "0") or 0)
+        s_time = float(root.attrib.get("time", "0") or 0.0)
+        total += s_tests
+        failures += s_fail
+        errors += s_err
+        skipped += s_skip
+        total_time += s_time
+        suites.append({
+            "suite": s_simple,
+            "fullName": s_name,
+            "tests": s_tests,
+            "failures": s_fail,
+            "errors": s_err,
+            "skipped": s_skip,
+            "timeSec": round(s_time, 3),
+        })
+
+        for tc in root.findall("testcase"):
+            m_name = tc.attrib.get("name", "")
+            # JUnit 5 @Test 名称有时带 `()`
+            clean_m = m_name[:-2] if m_name.endswith("()") else m_name
+            c_name = tc.attrib.get("classname", s_name)
+            c_simple = c_name.split(".")[-1]
+            t_ms = round(float(tc.attrib.get("time", "0") or 0.0) * 1000, 1)
+            status = "PASSED"
+            msg = ""
+            if tc.find("failure") is not None:
+                status = "FAILED"
+                msg = tc.find("failure").attrib.get("message", "")
+            elif tc.find("error") is not None:
+                status = "ERROR"
+                msg = tc.find("error").attrib.get("message", "")
+            elif tc.find("skipped") is not None:
+                status = "SKIPPED"
+
+            rec = {
+                "className": c_name,
+                "simpleClass": c_simple,
+                "method": clean_m,
+                "key": f"{c_simple}#{clean_m}",
+                "status": status,
+                "timeMs": t_ms,
+                "message": msg,
+            }
+            by_key[f"{c_simple}#{clean_m}"] = rec
+            by_key[f"{c_name}#{clean_m}"] = rec
+            # 仅在方法名无冲突时建立短名索引
+            if clean_m not in by_key:
+                by_key[clean_m] = rec
+
+    passed = max(0, total - failures - errors - skipped)
+    summary = {
+        "found": len(xml_files) > 0,
+        "total": total,
+        "passed": passed,
+        "failures": failures,
+        "errors": errors,
+        "skipped": skipped,
+        "totalTimeSec": round(total_time, 2),
+        "reportTime": datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S") if latest_mtime else "",
+        "suites": suites,
+    }
+    return summary, by_key
+
+
+def scan_ac_display_names(index_data: Dict[str, Any]) -> Dict[str, List[str]]:
+    """从变更的测试文件中提取 @DisplayName("AC-x: ...") 自动映射表。"""
+    ac_to_tests: Dict[str, List[str]] = {}
+    for f in index_data.get("files", []):
+        if not is_test_path(f.get("path", "")):
+            continue
+        for m in f.get("methods", []):
+            for ac_id in m.get("acIds", []):
+                ac_to_tests.setdefault(ac_id, [])
+                if m["symbol"] not in ac_to_tests[ac_id]:
+                    ac_to_tests[ac_id].append(m["symbol"])
+    return ac_to_tests
+
+
+def verify_location(repo: Path, rel_path: str, line_num: int, line_count_cache: Dict[str, int]) -> str:
+    """校验 file:line 真实性，返回 ok | file_missing | line_oob | none。"""
+    norm = normalize_rel_path(rel_path)
+    if not norm:
+        return "none"
+    if norm not in line_count_cache:
+        fp = repo / norm
+        if not fp.is_file():
+            line_count_cache[norm] = -1
+        else:
+            try:
+                line_count_cache[norm] = len(fp.read_text(encoding="utf-8", errors="replace").splitlines())
+            except OSError:
+                line_count_cache[norm] = -1
+    cnt = line_count_cache[norm]
+    if cnt < 0:
+        return "file_missing"
+    if line_num and (line_num < 1 or line_num > cnt):
+        return "line_oob"
+    return "ok"
+
+
+def match_surefire_tests(
+    text_sources: List[str],
+    surefire_map: Dict[str, Dict[str, Any]],
+    extra_keys: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """从文本/测试名列表中匹配真实 Surefire 用例（支持 Class#method、省略号模糊片段及纯方法名）。"""
+    matched_by_key: Dict[str, Dict[str, Any]] = {}
+    all_recs = [v for k, v in surefire_map.items() if "#" in k and "." not in k]
+
+    candidates = list(extra_keys or [])
+    for src in text_sources:
+        if not src:
+            continue
+        # 1. 精确匹配 Class#method 或 省略号片段
+        for m in re.finditer(r"([A-Za-z0-9_]*Test)#([A-Za-z0-9_.\u2026]+)", src):
+            cls_s, meth_raw = m.group(1), m.group(2)
+            key = f"{cls_s}#{meth_raw}"
+            if key in surefire_map:
+                rec = surefire_map[key]
+                matched_by_key[rec["key"]] = rec
+            else:
+                # 处理省略号写法如 checkRisk_whenDailyTotalExceedsLimit...
+                prefix = meth_raw.replace("…", "...").split("...")[0].strip("_")
+                if len(prefix) >= 8:
+                    for rec in all_recs:
+                        if rec["simpleClass"] == cls_s and rec["method"].startswith(prefix):
+                            matched_by_key[rec["key"]] = rec
+        # 2. 扫描文本中出现的任何已知单测方法名或子串（如 _whenDailyTotalEqualsLimit）
+        for rec in all_recs:
+            mname = rec["method"]
+            if mname in src:
+                matched_by_key[rec["key"]] = rec
+        # 3. 处理 `_whenXxx` 简写后缀
+        for sub_m in re.finditer(r"(_when[A-Za-z0-9_]{5,})", src):
+            frag = sub_m.group(1)
+            for rec in all_recs:
+                if frag in rec["method"]:
+                    matched_by_key[rec["key"]] = rec
+
+    for k in candidates:
+        if k in surefire_map:
+            rec = surefire_map[k]
+            matched_by_key[rec["key"]] = rec
+
+    matched_list = list(matched_by_key.values())
+    passed_cnt = sum(1 for r in matched_list if r["status"] == "PASSED")
+    failed_cnt = sum(1 for r in matched_list if r["status"] in ("FAILED", "ERROR"))
+    total_ms = round(sum(r["timeMs"] for r in matched_list), 1)
+    return {
+        "matched": matched_list,
+        "passedCount": passed_cnt,
+        "failedCount": failed_cnt,
+        "totalTimeMs": total_ms,
+    }
+
+
+def classify_evidence_level(
+    loc_status: str,
+    test_match: Dict[str, Any],
+    status_text: str = "",
+    evidence_text: str = "",
+) -> Tuple[str, str]:
+    """返回 (level, label): verified | partial | static | claimed | broken。"""
+    if loc_status in ("file_missing", "line_oob") or test_match["failedCount"] > 0:
+        if test_match["failedCount"] > 0:
+            return "broken", f"⚠️ 单测失败 ({test_match['failedCount']})"
+        return "broken", "⚠️ 行号越界或文件不存在"
+
+    st_combined = f"{status_text} {evidence_text}"
+    needs_e2e = any(tok in st_combined for tok in ("待 /verify", "待/verify", "未连真实", "静态核对", "逻辑已验证"))
+
+    if test_match["passedCount"] > 0:
+        if needs_e2e:
+            return "partial", f"🔒 单测实跑 {test_match['passedCount']} 例通过 · 真实环境待 /verify"
+        return "verified", f"🔒 Surefire 实测通过 ({test_match['passedCount']} 例)"
+    if needs_e2e:
+        return "claimed", "🤖 AI 静态声明 · 待 /verify 实测"
+    if loc_status == "ok":
+        return "static", "🔒 源码锚点已核验 · 无单测绑定"
+    return "claimed", "🤖 AI 声明，未核验"
+
+
+def infer_impact_symbol(item: Dict[str, Any]) -> str:
+    """优先使用显式 symbol；v2 兼容时从 component 推断干净的 Java 类/方法/表名符号。"""
+    explicit = str(item.get("symbol") or "").strip()
+    if explicit:
+        return explicit
+    comp = str(item.get("component") or "").strip()
+    # 如 PricingRiskService.releaseCoupon(...) 或 PricingCalculateRequest（...）
+    m_method = re.search(r"([A-Za-z_][A-Za-z0-9_]*)[.#]([a-z][A-Za-z0-9_]*)", comp)
+    if m_method:
+        return m_method.group(2)
+    m_ident = re.search(r"\b(t_[a-z0-9_]+|[A-Z][A-Za-z0-9_]{3,})\b", comp)
+    if m_ident:
+        return m_ident.group(1)
+    return ""
+
+
+def grep_impact_callsites(
+    repo: Path,
+    symbol: str,
+    def_file: str,
+    def_line: int,
+    diff_files: Set[str],
+) -> Dict[str, Any]:
+    """用 git grep 确定性扫描全仓调用点（生产与测试分离）。"""
+    if not symbol or len(symbol) < 3:
+        return {"symbol": symbol, "prodCount": 0, "testCount": 0, "prod": [], "tests": []}
+
+    # 如果 symbol 是 Class#method，搜 method 名，若太泛（<=4 字符）退回全文搜 Class
+    query = symbol.split("#")[-1].split(".")[-1].strip()
+    if len(query) <= 4:
+        query = symbol.split("#")[0].split(".")[0].strip()
+
+    rc, out, _ = run_git(repo, ["grep", "-n", "-I", "-w", "--untracked", "--", query])
+    if rc != 0 or not out.strip():
+        return {"symbol": query, "prodCount": 0, "testCount": 0, "prod": [], "tests": []}
+
+    prod_hits: List[Dict[str, Any]] = []
+    test_hits: List[Dict[str, Any]] = []
+    skip_exts = (".md", ".html", ".json", ".txt")
+
+    for raw in out.splitlines():
+        parts = raw.split(":", 2)
+        if len(parts) < 3:
+            continue
+        fp = normalize_rel_path(parts[0])
+        if should_exclude(fp, DEFAULT_EXCLUDE_PREFIXES) or fp.lower().endswith(skip_exts):
+            continue
+        try:
+            ln = int(parts[1])
+        except ValueError:
+            continue
+        txt = parts[2].strip()
+        # 跳过纯 import 行和定义行本身
+        if txt.startswith("import "):
+            continue
+        if fp == def_file and ln == def_line:
+            continue
+        hit = {
+            "file": fp,
+            "line": ln,
+            "text": txt[:160],
+            "inDiff": fp in diff_files,
+        }
+        if is_test_path(fp):
+            test_hits.append(hit)
+        else:
+            prod_hits.append(hit)
+
+    return {
+        "symbol": query,
+        "prodCount": len(prod_hits),
+        "testCount": len(test_hits),
+        "prod": prod_hits[:40],
+        "tests": test_hits[:25],
+    }
+
+
+def read_context_snippet(repo: Path, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """从仓库实读未改动上下游代码片段（禁止 LLM 手抄代码）。"""
+    rel = normalize_rel_path(str(ctx.get("file") or ""))
+    label = str(ctx.get("label") or rel)
+    try:
+        start_ln = max(1, int(ctx.get("startLine") or 1))
+        end_ln = max(start_ln, int(ctx.get("endLine") or start_ln))
+    except (TypeError, ValueError):
+        start_ln, end_ln = 1, 1
+
+    fp = repo / rel
+    if not rel or not fp.is_file():
+        return {
+            "label": label,
+            "file": rel,
+            "startLine": start_ln,
+            "endLine": end_ln,
+            "verified": False,
+            "error": "文件不存在",
+            "lines": [],
+        }
+    try:
+        all_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return {
+            "label": label,
+            "file": rel,
+            "startLine": start_ln,
+            "endLine": end_ln,
+            "verified": False,
+            "error": str(exc),
+            "lines": [],
+        }
+
+    clamped_end = min(end_ln, len(all_lines), start_ln + 80)
+    snippet_lines = [
+        {"lineNo": ln_no, "text": all_lines[ln_no - 1]}
+        for ln_no in range(start_ln, clamped_end + 1)
+    ]
+    return {
+        "label": label,
+        "file": rel,
+        "startLine": start_ln,
+        "endLine": clamped_end,
+        "verified": start_ln <= len(all_lines),
+        "error": "" if start_ln <= len(all_lines) else f"行号越界（文件共 {len(all_lines)} 行）",
+        "lines": snippet_lines,
+    }
+
+
+def compute_changed_since_prev(
+    index_data: Dict[str, Any],
+    prev_index_path: Optional[str],
+) -> Set[int]:
+    """对比上一轮 diff-index.json，识别本轮新增或修改的 Hunk 编号集合。"""
+    if not prev_index_path:
+        return set()
+    pp = Path(prev_index_path)
+    if not pp.is_file():
+        return set()
+    try:
+        prev_data = json.loads(pp.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return set()
+
+    def sig(h: Dict[str, Any]) -> Tuple[str, Tuple[Tuple[str, str], ...]]:
+        chg = tuple((ln["type"], ln["text"]) for ln in h.get("lines", []) if ln["type"] != "ctx")
+        return (normalize_rel_path(h.get("file", "")), chg)
+
+    prev_sigs = {sig(h) for f in prev_data.get("files", []) for h in f.get("hunks", [])}
+    changed: Set[int] = set()
+    for f in index_data.get("files", []):
+        for h in f.get("hunks", []):
+            if sig(h) not in prev_sigs:
+                changed.add(int(h["id"]))
+    return changed
+
+
 def normalize_groups_and_verify_coverage(
+    repo: Path,
     index_data: Dict[str, Any],
     review_data: Dict[str, Any],
 ) -> Tuple[List[Dict[str, Any]], List[int]]:
@@ -588,13 +1362,20 @@ def normalize_groups_and_verify_coverage(
             file_to_hunk_ids[fpath].append(hid)
             all_hunk_ids.append(hid)
 
-    assigned: set[int] = set()
+    assigned: Set[int] = set()
     normalized_groups: List[Dict[str, Any]] = []
 
     raw_groups = review_data.get("groups") or []
     for idx, g in enumerate(raw_groups, start=1):
         resolved_ids: List[int] = []
-        for raw_id in g.get("hunks", []):
+
+        # 同时收集 steps 里引用到的 hunks 与 group.hunks
+        raw_hunks_list = list(g.get("hunks", []))
+        for st in (g.get("steps") or []):
+            if isinstance(st, dict):
+                raw_hunks_list.extend(st.get("hunks") or [])
+
+        for raw_id in raw_hunks_list:
             try:
                 hid = int(raw_id)
             except (TypeError, ValueError):
@@ -630,8 +1411,59 @@ def normalize_groups_and_verify_coverage(
                         "defaultCollapsed": bool(rv.get("defaultCollapsed", False)),
                     }
 
+        # 归一化 flow：兼容纯字符串数组与 v3 对象数组
         raw_flow = g.get("flow") or []
-        flow_steps = [str(s) for s in raw_flow if str(s).strip()] if isinstance(raw_flow, list) else []
+        norm_flow: List[Dict[str, Any]] = []
+        if isinstance(raw_flow, list):
+            for f_idx, item in enumerate(raw_flow, start=1):
+                if isinstance(item, dict):
+                    lbl = str(item.get("label") or "").strip()
+                    if not lbl:
+                        continue
+                    norm_flow.append({
+                        "label": lbl,
+                        "step": int(item.get("step") or 0) or None,
+                        "status": str(item.get("status") or "modified").lower(),
+                        "file": normalize_rel_path(str(item.get("file") or "")),
+                        "line": int(item.get("line") or 0),
+                    })
+                elif str(item).strip():
+                    norm_flow.append({
+                        "label": str(item).strip(),
+                        "step": None,
+                        "status": "modified",
+                        "file": "",
+                        "line": 0,
+                    })
+
+        # 归一化 Walkthrough steps，并实读未改动上下游上下文代码
+        norm_steps: List[Dict[str, Any]] = []
+        for s_idx, st in enumerate((g.get("steps") or []), start=1):
+            if not isinstance(st, dict):
+                continue
+            step_hunks: List[int] = []
+            for raw_id in (st.get("hunks") or []):
+                try:
+                    hid = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if hid in hunk_map and hid not in step_hunks:
+                    step_hunks.append(hid)
+            ctx_list = [
+                read_context_snippet(repo, c)
+                for c in (st.get("context") or [])
+                if isinstance(c, dict)
+            ]
+            norm_steps.append({
+                "index": s_idx,
+                "title": str(st.get("title") or f"步骤 {s_idx}").strip(),
+                "narrative": str(st.get("narrative") or "").strip(),
+                "refs": [str(r).strip() for r in (st.get("refs") or []) if str(r).strip()],
+                "file": normalize_rel_path(str(st.get("file") or "")),
+                "line": int(st.get("line") or 0),
+                "hunkIds": step_hunks,
+                "context": ctx_list,
+            })
 
         normalized_groups.append({
             "id": g.get("id") or f"group-{idx}",
@@ -639,7 +1471,8 @@ def normalize_groups_and_verify_coverage(
             "title": clean_title,
             "risk": str(g.get("risk", "medium")).lower(),
             "description": g.get("description") or "",
-            "flow": flow_steps,
+            "flow": norm_flow,
+            "steps": norm_steps,
             "fileRoles": norm_roles,
             "hunkIds": resolved_ids,
         })
@@ -653,11 +1486,241 @@ def normalize_groups_and_verify_coverage(
             "risk": "medium",
             "description": "以下变更未在评审分组 JSON 中显式归类，已由确定性脚本自动补全展示，确保 100% 变更均被审阅。",
             "flow": [],
+            "steps": [],
             "fileRoles": {},
             "hunkIds": uncovered,
         })
 
     return normalized_groups, uncovered
+
+
+def build_default_architecture_graph(groups: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """当 review-data.json 未显式提供 architectureGraph 时，从 groups 自动推导基础全景图。"""
+    nodes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+    for r_idx, g in enumerate(groups):
+        if g["id"] == "group-uncovered-fallback":
+            continue
+        flow_items = g.get("flow") or []
+        if flow_items:
+            prev_nid = None
+            for c_idx, fl in enumerate(flow_items[:4]):
+                nid = f"{g['id']}-n{c_idx}"
+                nodes.append({
+                    "id": nid,
+                    "label": fl["label"][:28],
+                    "sub": g["title"][:24] if c_idx == 0 else "",
+                    "status": fl.get("status", "modified"),
+                    "groupId": g["id"],
+                    "step": fl.get("step") or (1 if g.get("steps") else None),
+                    "col": c_idx,
+                    "row": r_idx,
+                })
+                if prev_nid:
+                    edges.append({"from": prev_nid, "to": nid, "label": ""})
+                prev_nid = nid
+        else:
+            nodes.append({
+                "id": g["id"],
+                "label": g["title"][:28],
+                "sub": f"{len(g['hunkIds'])} 代码块",
+                "status": "modified",
+                "groupId": g["id"],
+                "step": 1 if g.get("steps") else None,
+                "col": 0,
+                "row": r_idx,
+            })
+    return {"nodes": nodes, "edges": edges}
+
+
+def render_cr_brief_md(payload: Dict[str, Any]) -> str:
+    """确定性生成 cr-brief.md，与 cr-review.html 共享同一份经核验的 payload，杜绝双份漂移。"""
+    m = payload["meta"]
+    st = payload["stats"]
+    sf = m.get("surefire") or {}
+    lines: List[str] = []
+
+    lines.append(f"# CR 导读卡：{m['title']}")
+    lines.append("")
+    lines.append(
+        f"> **变更目录**：`{m['changeDir'] or '-'}` ｜ **基线**：`{m.get('baseCommit', 'HEAD')} → {m.get('headCommit', 'HEAD')}` "
+        f"｜ **轮次**：第 `{m['round']}` 轮 ｜ **评审结论**：`{m['verdict']}`"
+    )
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 1. 一页结论
+    lines.append("## 1. 一页结论（TL;DR）")
+    lines.append("")
+    lines.append(f"- **改动概要**：{m.get('summary') or '—'}")
+    sf_text = (
+        f"🔒 Surefire 实测 `{sf['passed']}/{sf['total']}` 通过（失败 {sf['failures']} / 错误 {sf['errors']}，耗时 {sf['totalTimeSec']}s）"
+        if sf.get("found") else f"🤖 {m.get('gates', {}).get('tests', '未发现 Surefire XML')}"
+    )
+    lines.append(
+        f"- **门禁实证**：编译 `{m.get('gates', {}).get('compile', '✅')}` ｜ 单测 {sf_text} ｜ "
+        f"Diff `{st.get('files', 0)} 文件 (+{st.get('additions', 0)} / -{st.get('deletions', 0)})`"
+    )
+    active_f = [c for c in payload["aiComments"] if not c["fixedInLoop"]]
+    fixed_f = [c for c in payload["aiComments"] if c["fixedInLoop"]]
+    p0 = sum(1 for c in active_f if c["severity"] == "P0")
+    p1 = sum(1 for c in active_f if c["severity"] == "P1")
+    p2 = sum(1 for c in active_f if c["severity"] == "P2")
+    lines.append(f"- **评审统计**：未决 `P0:{p0} / P1:{p1} / P2:{p2}`（前序回环已修复 `{len(fixed_f)}` 项）")
+    lines.append(f"- **去 AI 味审计**：{m.get('slopAudit') or '通过'}")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 2. 需要你决定的事
+    lines.append("## 2. 需要你决定的事（Action Required）")
+    lines.append("")
+    if active_f:
+        lines.append("### 2.1 未决 AI 审查发现")
+        for c in active_f:
+            loc = f"`{c['file']}:L{c['line']}`" if c["file"] else ""
+            lines.append(f"- **[{c['severity']}] {c['id']} — {c['title']}**（{loc}，规则：`{c['ruleRef'] or '-'}`）")
+            if c["reason"]:
+                lines.append(f"  - 依据：{c['reason']}")
+            if c["suggestion"]:
+                lines.append(f"  - 建议：{c['suggestion']}")
+        lines.append("")
+    else:
+        lines.append("- **未决 AI 审查发现**：无。")
+        lines.append("")
+
+    imp_dec = payload.get("implicitDecisions") or []
+    if imp_dec:
+        lines.append("### 2.2 Coder 实现期隐式决策（Spec 未写死、由 AI 自行拍板）")
+        lines.append("| 编号 | 位置 | AI 决定 | 理由 | 备选方案 |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for d in imp_dec:
+            loc = f"`{Path(d['file']).name}:L{d['line']}`" if d.get("file") else "-"
+            lines.append(f"| `{d['id']}` | {loc} | {d['decision']} | {d['why']} | {d.get('alternatives') or '—'} |")
+        lines.append("")
+
+    bcs = payload.get("behaviorChanges") or []
+    if bcs:
+        lines.append("### 2.3 存量行为变化确认（Before → After）")
+        lines.append("| 编号 | 场景 | 改造前 | 改造后 | 影响对象 |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for b in bcs:
+            lines.append(f"| `{b['id']}` | {b['scenario']} | {b['before']} | {b['after']} | {b['who']} |")
+        lines.append("")
+
+    fps = payload.get("focusPoints") or []
+    if fps:
+        lines.append("### 2.4 重点人工复核清单（Focus Points）")
+        for idx, fp in enumerate(fps, 1):
+            loc = f"`{Path(fp['file']).name}:L{fp['line']}`" if fp.get("file") else ""
+            lines.append(f"{idx}. **{loc} {fp.get('topic', '')}**：{fp.get('reason', '')}")
+        lines.append("")
+
+    lines.append("---")
+    lines.append("")
+
+    # 3. 存量影响面
+    lines.append("## 3. 存量影响面与真实调用点（Blast Radius）")
+    lines.append("")
+    impacts = payload.get("impactAnalysis") or []
+    if not impacts:
+        lines.append("无存量共享组件变更（纯增量改动）。")
+    else:
+        lines.append("| 被改动存量组件 | 脚本 `git grep` 真实调用点 | 兼容性评估 | 回归验证 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for im in impacts:
+            cs = im.get("callSites") or {}
+            grep_str = f"🔒 生产 `{cs.get('prodCount', 0)}` 处 / 测试 `{cs.get('testCount', 0)}` 处" if cs.get("symbol") else im.get("affectedCallers", "-")
+            lines.append(
+                f"| **{im['component']}** (`{im['risk']}`) | {grep_str}（{im.get('affectedCallers', '')}） | {im['compatibility']} | {im['regressionCheck']} |"
+            )
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 4. 失败模式
+    lines.append("## 4. 失败模式防御表（出问题会怎样？）")
+    lines.append("")
+    fms = payload.get("failureModes") or []
+    if fms:
+        lines.append("| 故障 / 异常场景 | 预期系统行为 | 保障机制与证据 | 实证级别 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for fm in fms:
+            lines.append(f"| **{fm['scenario']}** | {fm['expected']} | {fm['evidence']} | {fm.get('evidenceLabel', fm['status'])} |")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 5. 设计决策落地
+    decs = payload.get("decisions") or []
+    if decs:
+        lines.append("## 5. 设计决策落地核对（`D-1..D-n`）")
+        lines.append("")
+        lines.append("| 决策 | 选择摘要 | 代码落点 | 实证级别 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for d in decs:
+            impls = "、".join(f"`{Path(x['file']).name}:L{x['line']}`" for x in (d.get("impl") or []) if x.get("file")) or "-"
+            lines.append(f"| **`{d['id']}` {d['title']}** | {d['choice']} | {impls} | {d.get('evidenceLabel', '—')} |")
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+
+    # 6. 垂直功能导读地图
+    lines.append("## 6. 按业务功能垂直切片的导读地图")
+    lines.append("")
+    for idx, g in enumerate(payload["groups"], 1):
+        lines.append(f"### 分组 {idx}：{g['title']}（风险：`{g['risk']}`）")
+        if g.get("flow"):
+            lines.append("- **执行链路**：" + " → ".join(f"`{f['label']}`" for f in g["flow"]))
+        if g.get("steps"):
+            for s in g["steps"]:
+                refs = f"（{', '.join(s['refs'])}）" if s.get("refs") else ""
+                lines.append(f"  - **步骤 {s['index']}：{s['title']}**{refs} — {s['narrative']}")
+        else:
+            lines.append(f"- {g.get('description') or ''}")
+        lines.append("")
+
+    lines.append("---")
+    lines.append("")
+
+    # 7. AC 矩阵
+    lines.append("## 7. Spec 验收标准达成矩阵")
+    lines.append("")
+    lines.append("| AC | 关联决策 | 验收标准摘要 | 实现落点 | 实证级别 |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- |")
+    for ac in payload.get("acMatrix") or []:
+        lines.append(
+            f"| `{ac['id']}` | `{ac.get('decisionRef') or '-'}` | {ac['summary']} | `{ac['impl']}` | {ac.get('evidenceLabel', ac.get('status', ''))} |"
+        )
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 8. 团队规范合规台账
+    lines.append("## 8. 团队规范合规核对表")
+    lines.append("")
+    if payload.get("ruleSources"):
+        lines.append(f"> **已加载规范源**：`{'` · `'.join(payload['ruleSources'])}`")
+        lines.append("")
+    lines.append("| 规则 | 来源 | 级别 | 状态 | 证据 |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- |")
+    for r in payload.get("ruleLedger") or []:
+        lines.append(f"| **`{r['id']}`** {r.get('summary', '')} | `{r.get('source', '')}` | `{r.get('severity', 'P2')}` | {r.get('status', '')} | {r.get('evidence', '')} |")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    # 9. 回环记录与后续建议
+    lines.append("## 9. 自动回环修复记录 & 后续建议")
+    lines.append("")
+    lines.append(f"- **回环历史**：{m.get('loopHistory') or '首轮通过'}")
+    for fc in fixed_f:
+        lines.append(f"- **已修复 [{fc['severity']}] `{fc['id']}`（第 {fc.get('fixedInRound', 1)} 轮）**：{fc['title']} — {fc.get('fixNote') or fc.get('suggestion')}")
+    lines.append(f"- **交互式审阅台**：请优先在浏览器打开 `{m['changeDir']}/cr-review.html` 查看完整方法视图、交互全景图与逐步实现导读。")
+    lines.append("- **端到端验证**：CR 定稿后可执行 `/verify <目标功能>` 做真实 MySQL/Nacos/RocketMQ 实测；PR 合并后将变更目录归档至 `docs/specs/archive/`。")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def build_html_document(payload: Dict[str, Any]) -> str:
@@ -688,35 +1751,66 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(f"[ERROR] review file not found: {review_path}", file=sys.stderr)
         return 1
 
+    repo = resolve_repo_root(args.repo, index_path)
     index_data = json.loads(index_path.read_text(encoding="utf-8-sig"))
     review_data = json.loads(review_path.read_text(encoding="utf-8-sig"))
 
-    groups, uncovered = normalize_groups_and_verify_coverage(index_data, review_data)
+    # 兼容旧版 diff-index.json（未嵌入 newLines/methods 时现场补读）
+    diff_files_set: Set[str] = set()
+    for f in index_data.get("files", []):
+        fp = normalize_rel_path(f["path"])
+        f["path"] = fp
+        diff_files_set.add(fp)
+        if f.get("status") != "DELETED" and ("newLines" not in f or "methods" not in f):
+            nl, ms = load_file_lines_and_methods(repo, fp)
+            f.setdefault("newLines", nl)
+            f.setdefault("methods", ms)
 
+    changed_since_prev = compute_changed_since_prev(index_data, args.prev_index)
+    for f in index_data.get("files", []):
+        for h in f.get("hunks", []):
+            h["changedSincePrev"] = int(h["id"]) in changed_since_prev
+
+    groups, uncovered = normalize_groups_and_verify_coverage(repo, index_data, review_data)
+    surefire_summary, surefire_map = parse_surefire_reports(repo)
+    ac_display_map = scan_ac_display_names(index_data)
+    line_count_cache: Dict[str, int] = {}
+    broken_anchors: List[str] = []
+
+    def check_loc(fpath: str, ln: int) -> str:
+        st = verify_location(repo, fpath, ln, line_count_cache)
+        if st in ("file_missing", "line_oob"):
+            broken_anchors.append(f"{fpath}:{ln} ({st})")
+        return st
+
+    # 1. Findings（保留前序已修复问题）
     raw_comments = review_data.get("findings") or review_data.get("draftComments") or []
     comments: List[Dict[str, Any]] = []
     for idx, c in enumerate(raw_comments, start=1):
         sev = str(c.get("severity", "P2")).upper()
         if sev not in {"P0", "P1", "P2"}:
             sev = "P2"
-        line_val = c.get("line")
         try:
-            line_num = int(line_val) if line_val is not None else 0
+            line_num = int(c.get("line") or 0)
         except (TypeError, ValueError):
             line_num = 0
+        fp = normalize_rel_path(str(c.get("file") or c.get("path") or ""))
         comments.append({
             "id": c.get("id") or f"AI-{idx}",
             "severity": sev,
             "ruleRef": c.get("ruleRef") or c.get("rule") or "",
-            "file": normalize_rel_path(str(c.get("file") or c.get("path") or "")),
+            "file": fp,
             "line": line_num,
+            "locStatus": check_loc(fp, line_num),
             "title": c.get("title") or "AI 审查建议",
             "reason": c.get("reason") or c.get("body") or "",
             "suggestion": c.get("suggestion") or "",
             "fixedInLoop": bool(c.get("fixedInLoop", False)),
+            "fixedInRound": int(c.get("fixedInRound") or 1),
+            "fixNote": c.get("fixNote") or "",
         })
 
-    # 归一化存量影响面（impactAnalysis）
+    # 2. 存量影响面 + 脚本 git grep 真实调用点
     impact_items: List[Dict[str, Any]] = []
     for it in (review_data.get("impactAnalysis") or []):
         if not isinstance(it, dict):
@@ -725,17 +1819,23 @@ def cmd_render(args: argparse.Namespace) -> int:
             ln = int(it.get("line") or 0)
         except (TypeError, ValueError):
             ln = 0
+        fp = normalize_rel_path(str(it.get("file") or ""))
+        sym = infer_impact_symbol(it)
+        call_sites = grep_impact_callsites(repo, sym, fp, ln, diff_files_set)
         impact_items.append({
             "component": it.get("component") or "",
-            "file": normalize_rel_path(str(it.get("file") or "")),
+            "symbol": sym,
+            "file": fp,
             "line": ln,
+            "locStatus": check_loc(fp, ln),
             "affectedCallers": it.get("affectedCallers") or "",
+            "callSites": call_sites,
             "compatibility": it.get("compatibility") or "✅ 向后兼容",
             "regressionCheck": it.get("regressionCheck") or "",
             "risk": str(it.get("risk", "low")).lower(),
         })
 
-    # 归一化失败模式表（failureModes）
+    # 3. 失败模式 + Surefire 实证分级
     failure_modes: List[Dict[str, Any]] = []
     for fm in (review_data.get("failureModes") or []):
         if not isinstance(fm, dict):
@@ -744,17 +1844,183 @@ def cmd_render(args: argparse.Namespace) -> int:
             ln = int(fm.get("line") or 0)
         except (TypeError, ValueError):
             ln = 0
+        fp = normalize_rel_path(str(fm.get("file") or ""))
+        loc_st = check_loc(fp, ln)
+        extra_t = [str(x) for x in (fm.get("tests") or [])]
+        t_match = match_surefire_tests([str(fm.get("evidence") or ""), *extra_t], surefire_map, extra_t)
+        ev_level, ev_label = classify_evidence_level(loc_st, t_match, str(fm.get("status") or ""), str(fm.get("evidence") or ""))
         failure_modes.append({
             "scenario": fm.get("scenario") or "",
             "expected": fm.get("expected") or "",
             "evidence": fm.get("evidence") or "",
-            "file": normalize_rel_path(str(fm.get("file") or "")),
+            "file": fp,
             "line": ln,
+            "locStatus": loc_st,
             "status": fm.get("status") or "✅ 已验证",
+            "evidenceLevel": ev_level,
+            "evidenceLabel": ev_label,
+            "matchedTests": [r["key"] for r in t_match["matched"]],
         })
+
+    # 4. AC 矩阵 + Surefire 实证分级
+    ac_matrix: List[Dict[str, Any]] = []
+    for ac in (review_data.get("acMatrix") or []):
+        if not isinstance(ac, dict):
+            continue
+        ac_id = str(ac.get("id") or "")
+        fp = normalize_rel_path(str(ac.get("file") or ""))
+        try:
+            ln = int(ac.get("line") or 0)
+        except (TypeError, ValueError):
+            ln = 0
+        loc_st = check_loc(fp, ln) if fp else "none"
+        auto_keys = ac_display_map.get(ac_id, [])
+        t_match = match_surefire_tests([str(ac.get("test") or "")], surefire_map, auto_keys)
+        ev_level, ev_label = classify_evidence_level(loc_st, t_match, str(ac.get("status") or ""), str(ac.get("test") or ""))
+        ac_matrix.append({
+            "id": ac_id,
+            "decisionRef": ac.get("decisionRef") or "",
+            "summary": ac.get("summary") or "",
+            "impl": ac.get("impl") or "",
+            "file": fp,
+            "line": ln,
+            "locStatus": loc_st,
+            "test": ac.get("test") or "",
+            "status": ac.get("status") or "✅",
+            "evidenceLevel": ev_level,
+            "evidenceLabel": ev_label,
+            "matchedTests": [r["key"] for r in t_match["matched"]],
+        })
+
+    # 5. 设计决策落地核对（D-1..D-n）
+    decisions: List[Dict[str, Any]] = []
+    for d in (review_data.get("decisions") or []):
+        if not isinstance(d, dict):
+            continue
+        norm_impls: List[Dict[str, Any]] = []
+        worst_loc = "none"
+        for imp in (d.get("impl") or []):
+            if not isinstance(imp, dict):
+                continue
+            fp = normalize_rel_path(str(imp.get("file") or ""))
+            try:
+                ln = int(imp.get("line") or 0)
+            except (TypeError, ValueError):
+                ln = 0
+            st = check_loc(fp, ln)
+            if st in ("file_missing", "line_oob"):
+                worst_loc = st
+            elif worst_loc == "none" and st == "ok":
+                worst_loc = "ok"
+            norm_impls.append({
+                "file": fp,
+                "line": ln,
+                "label": imp.get("label") or (f"{Path(fp).name}:L{ln}" if fp else ""),
+                "locStatus": st,
+            })
+        t_list = [str(x) for x in (d.get("tests") or [])]
+        t_match = match_surefire_tests(t_list, surefire_map, t_list)
+        ev_level, ev_label = classify_evidence_level(worst_loc, t_match)
+        decisions.append({
+            "id": d.get("id") or "",
+            "title": d.get("title") or "",
+            "choice": d.get("choice") or "",
+            "impl": norm_impls,
+            "tests": t_list,
+            "evidenceLevel": ev_level,
+            "evidenceLabel": ev_label,
+            "matchedTests": [r["key"] for r in t_match["matched"]],
+        })
+
+    # 6. 行为变化（B-1..B-k）与 Coder 隐式决策（ID-1..ID-n）
+    behavior_changes: List[Dict[str, Any]] = []
+    for b in (review_data.get("behaviorChanges") or []):
+        if not isinstance(b, dict):
+            continue
+        fp = normalize_rel_path(str(b.get("file") or ""))
+        try:
+            ln = int(b.get("line") or 0)
+        except (TypeError, ValueError):
+            ln = 0
+        behavior_changes.append({
+            "id": b.get("id") or "",
+            "scenario": b.get("scenario") or "",
+            "before": b.get("before") or "",
+            "after": b.get("after") or "",
+            "who": b.get("who") or "",
+            "needsAck": bool(b.get("needsAck", True)),
+            "file": fp,
+            "line": ln,
+            "locStatus": check_loc(fp, ln) if fp else "none",
+        })
+
+    implicit_decisions: List[Dict[str, Any]] = []
+    for idx, imd in enumerate((review_data.get("implicitDecisions") or []), start=1):
+        if not isinstance(imd, dict):
+            continue
+        fp = normalize_rel_path(str(imd.get("file") or ""))
+        try:
+            ln = int(imd.get("line") or 0)
+        except (TypeError, ValueError):
+            ln = 0
+        implicit_decisions.append({
+            "id": imd.get("id") or f"ID-{idx}",
+            "file": fp,
+            "line": ln,
+            "locStatus": check_loc(fp, ln) if fp else "none",
+            "decision": imd.get("decision") or "",
+            "why": imd.get("why") or "",
+            "alternatives": imd.get("alternatives") or "",
+            "source": imd.get("source") or "impl-summary.md",
+        })
+
+    # 7. 团队规范台账与 Focus Points 行号校验
+    rule_ledger: List[Dict[str, Any]] = []
+    for r in (review_data.get("ruleLedger") or []):
+        if not isinstance(r, dict):
+            continue
+        fp = normalize_rel_path(str(r.get("file") or ""))
+        try:
+            ln = int(r.get("line") or 0)
+        except (TypeError, ValueError):
+            ln = 0
+        rule_ledger.append({
+            **r,
+            "file": fp,
+            "line": ln,
+            "locStatus": check_loc(fp, ln) if fp else "none",
+        })
+
+    focus_points: List[Dict[str, Any]] = []
+    for fp_item in (review_data.get("focusPoints") or []):
+        if not isinstance(fp_item, dict):
+            continue
+        fp = normalize_rel_path(str(fp_item.get("file") or ""))
+        try:
+            ln = int(fp_item.get("line") or 0)
+        except (TypeError, ValueError):
+            ln = 0
+        focus_points.append({
+            **fp_item,
+            "file": fp,
+            "line": ln,
+            "locStatus": check_loc(fp, ln) if fp else "none",
+        })
+
+    arch_graph = review_data.get("architectureGraph")
+    if not isinstance(arch_graph, dict) or not arch_graph.get("nodes"):
+        arch_graph = build_default_architecture_graph(groups)
+
+    # 给前端提供简洁的 testResults 映射（SimpleClass#method -> {status, timeMs}）
+    compact_test_results = {
+        k: {"status": v["status"], "timeMs": v["timeMs"]}
+        for k, v in surefire_map.items()
+        if "#" in k and "." not in k
+    }
 
     payload = {
         "meta": {
+            "schemaVersion": 3,
             "title": review_data.get("title") or "Java Spec 代码评审",
             "changeDir": review_data.get("changeDir") or "",
             "round": review_data.get("round", 1),
@@ -762,27 +2028,44 @@ def cmd_render(args: argparse.Namespace) -> int:
             "summary": review_data.get("summary") or "",
             "slopAudit": review_data.get("slopAudit") or "通过",
             "gates": review_data.get("gates") or {},
+            "surefire": surefire_summary,
             "loopHistory": review_data.get("loopHistory") or "",
             "repo": index_data.get("repo", ""),
             "branch": index_data.get("branch", ""),
+            "baseCommit": index_data.get("baseCommit") or index_data.get("baseRef") or "HEAD",
             "headCommit": index_data.get("headCommit", ""),
+            "hasPrevIndex": bool(args.prev_index and Path(args.prev_index).is_file()),
+            "changedSincePrevCount": len(changed_since_prev),
+            "brokenAnchorsCount": len(broken_anchors),
             "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         },
         "stats": index_data.get("stats", {}),
-        "acMatrix": review_data.get("acMatrix") or [],
+        "decisions": decisions,
+        "behaviorChanges": behavior_changes,
+        "implicitDecisions": implicit_decisions,
+        "architectureGraph": arch_graph,
+        "acMatrix": ac_matrix,
         "ruleSources": review_data.get("ruleSources") or [],
-        "ruleLedger": review_data.get("ruleLedger") or [],
-        "focusPoints": review_data.get("focusPoints") or [],
+        "ruleLedger": rule_ledger,
+        "focusPoints": focus_points,
         "impactAnalysis": impact_items,
         "failureModes": failure_modes,
         "groups": groups,
         "files": index_data.get("files", []),
         "aiComments": comments,
+        "testResults": compact_test_results,
     }
 
     html_doc = build_html_document(payload)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_doc, encoding="utf-8")
+
+    md_written = None
+    if args.md:
+        md_path = Path(args.md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(render_cr_brief_md(payload), encoding="utf-8")
+        md_written = str(md_path)
 
     total_hunks = index_data.get("stats", {}).get("hunks", 0)
     covered_by_llm = total_hunks - len(uncovered)
@@ -791,55 +2074,80 @@ def cmd_render(args: argparse.Namespace) -> int:
     print(json.dumps({
         "status": "OK",
         "htmlPath": str(out_path),
+        "mdPath": md_written,
         "totalFiles": index_data.get("stats", {}).get("files", 0),
         "totalHunks": total_hunks,
         "groupsCount": len(groups),
         "llmHunkCoveragePct": coverage_pct,
         "fallbackHunks": uncovered,
-        "aiCommentsCount": len(comments),
-        "impactAnalysisCount": len(impact_items),
+        "surefire": {
+            "found": surefire_summary["found"],
+            "passed": surefire_summary["passed"],
+            "total": surefire_summary["total"],
+        },
+        "brokenAnchors": broken_anchors,
+        "impactProdCallSites": sum(im["callSites"]["prodCount"] for im in impact_items),
+        "decisionsCount": len(decisions),
+        "implicitDecisionsCount": len(implicit_decisions),
+        "behaviorChangesCount": len(behavior_changes),
         "failureModesCount": len(failure_modes),
     }, ensure_ascii=False))
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="本地交互式 Java Spec CR 审阅台生成器 (v2)")
+    parser = argparse.ArgumentParser(description="reviewdeck_local v3: 本地交互式 Java Spec CR 审阅台与导读卡生成器")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_idx = sub.add_parser("index", help="采集 git diff 与新增文件并生成方法级 Hunk 索引")
-    p_idx.add_argument("--repo", default=".", help="Git 仓库根目录（默认当前目录）")
-    p_idx.add_argument("--base", default=None, help="可选基准 commit/branch（默认对比 HEAD）")
-    p_idx.add_argument("--out", required=True, help="输出 diff-index.json 路径")
-    p_idx.add_argument("--summary", default=None, help="可选输出紧凑可读的 diff-index.txt 路径")
-    p_idx.add_argument("--include-docs", action="store_true", help="包含 docs/specs/ 与 .opencode/ 变更")
-    p_idx.add_argument("--tracked-only", action="store_true", help="仅统计已跟踪文件，忽略新增未跟踪文件")
-    p_idx.add_argument("--no-method-split", action="store_true", help="禁用 Java 方法边界子 Hunk 自动拆分")
-    p_idx.add_argument("--exclude", action="append", default=[], help="额外排除的路径前缀（可多次指定）")
-    p_idx.set_defaults(func=cmd_index)
+    p_base = sub.add_parser("init-base", help="记录当前 HEAD 到 base.txt 作为本次需求 Diff 基线")
+    p_base.add_argument("--repo", default=".", help="Git 仓库根目录")
+    p_base.add_argument("--out", required=True, help="输出 base.txt 路径")
 
-    p_ren = sub.add_parser("render", help="合并 diff-index.json 与 review-data.json 渲染单文件 cr-review.html")
-    p_ren.add_argument("--index", required=True, help="diff-index.json 路径")
-    p_ren.add_argument("--review", required=True, help="review-data.json 路径")
-    p_ren.add_argument("--out", required=True, help="输出 cr-review.html 路径")
-    p_ren.set_defaults(func=cmd_render)
+    p_idx = sub.add_parser("index", help="采集 git diff + 未跟踪文件并生成带精确 Java 方法归属的 diff-index.json")
+    p_idx.add_argument("--repo", default=".", help="Git 仓库根目录")
+    p_idx.add_argument("--base", default=None, help="可选基准 commit/branch")
+    p_idx.add_argument("--base-file", default=None, help="可选基准文件路径（如 <CHANGE_DIR>/base.txt）")
+    p_idx.add_argument("--out", required=True, help="输出 diff-index.json 路径")
+    p_idx.add_argument("--summary", default=None, help="可选输出人类/LLM 可读的 diff-index.txt")
+    p_idx.add_argument("--include-docs", action="store_true", help="包含 docs/specs 与 .opencode 目录")
+    p_idx.add_argument("--tracked-only", action="store_true", help="仅采集已跟踪文件，不含未跟踪新增文件")
+    p_idx.add_argument("--no-method-split", action="store_true", help="关闭 Java 方法级子 Hunk 自动拆分")
+    p_idx.add_argument("--exclude", action="append", default=[], help="额外排除的路径前缀（可重复传入）")
+
+    p_rnd = sub.add_parser("render", help="校验覆盖率/实证核验并同步渲染 cr-review.html 与 cr-brief.md")
+    p_rnd.add_argument("--repo", default=None, help="Git 仓库根目录（用于 git grep、Surefire 扫描与上下文实读）")
+    p_rnd.add_argument("--index", required=True, help="diff-index.json 路径")
+    p_rnd.add_argument("--review", required=True, help="review-data.json 路径")
+    p_rnd.add_argument("--out", required=True, help="输出 cr-review.html 路径")
+    p_rnd.add_argument("--md", default=None, help="可选同步渲染 cr-brief.md 路径")
+    p_rnd.add_argument("--prev-index", default=None, help="可选上一轮 diff-index.json（用于高亮本轮新增改动）")
 
     args = parser.parse_args()
-    return args.func(args)
+    if args.command == "init-base":
+        return cmd_init_base(args)
+    if args.command == "index":
+        return cmd_index(args)
+    if args.command == "render":
+        return cmd_render(args)
+    return 1
 
+
+# ---------------------------------------------------------------------------
+# 单文件离线 HTML 审阅台模板（v3）
+# ---------------------------------------------------------------------------
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>__TITLE__</title>
+<title>__TITLE__ — CR 审阅台</title>
 <style>
   :root {
     --bg: #f6f8fa;
     --surface: #ffffff;
     --surface-2: #f1f5f9;
-    --border: #d8dee4;
+    --border: #d0d7de;
     --text: #1f2328;
     --muted: #59636e;
     --accent: #0969da;
@@ -858,6 +2166,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     --purple-bg: #fbefff;
     --code-bg: #ffffff;
     --hunk-bg: #eef6ff;
+    --ctx-bg: #f8fafc;
     --highlight: #fff2a8;
     --shadow: 0 2px 8px rgba(31, 35, 40, 0.06);
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -881,31 +2190,32 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     --red-line: rgba(248, 81, 73, 0.15);
     --red-num: rgba(248, 81, 73, 0.3);
     --amber: #d29922;
-    --amber-bg: rgba(187, 128, 9, 0.2);
+    --amber-bg: rgba(187, 128, 9, 0.22);
     --purple: #bc8cff;
     --purple-bg: rgba(163, 113, 247, 0.2);
     --code-bg: #0d1117;
     --hunk-bg: rgba(56, 139, 253, 0.12);
+    --ctx-bg: #131820;
     --highlight: rgba(210, 153, 34, 0.32);
     --shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; font-family: var(--font-sans); background: var(--bg); color: var(--text);
-    font-size: 14px; line-height: 1.5;
+    font-size: 14px; line-height: 1.55;
   }
   .topbar {
-    position: sticky; top: 0; z-index: 40;
+    position: sticky; top: 0; z-index: 50;
     background: var(--surface); border-bottom: 1px solid var(--border);
-    padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center;
-    justify-content: space-between; gap: 12px; box-shadow: var(--shadow);
+    padding: 10px 18px; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 10px; box-shadow: var(--shadow);
   }
-  .top-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .top-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .top-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+  .top-title { font-size: 15px; font-weight: 700; margin: 0; }
   .meta-sub { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
   .badge {
-    display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
-    border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent;
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid transparent;
     white-space: nowrap;
   }
   .b-pass { background: var(--green-bg); color: var(--green); }
@@ -918,34 +2228,45 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .b-medium { background: var(--amber-bg); color: var(--amber); }
   .b-low { background: var(--green-bg); color: var(--green); }
 
-  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .btn {
     border: 1px solid var(--border); background: var(--surface); color: var(--text);
-    padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 500;
-    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-    transition: background 0.15s, border-color 0.15s;
+    padding: 5px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: background 0.14s, border-color 0.14s;
   }
   .btn:hover { background: var(--surface-2); }
-  .btn-primary {
-    background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600;
-  }
+  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
   .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
-  .btn-sm { padding: 3px 9px; font-size: 12px; }
+  .btn-sm { padding: 3px 8px; font-size: 12px; }
+  .btn-xs { padding: 1px 7px; font-size: 11px; border-radius: 5px; }
   .btn-success { background: var(--green); color: #fff; border-color: var(--green); }
   .btn-danger { color: var(--red); border-color: var(--red); }
+  .btn-seg-wrap { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .btn-seg { border: none; border-radius: 0; background: var(--surface); padding: 5px 11px; font-size: 12.5px; cursor: pointer; color: var(--text); font-weight: 500; }
+  .btn-seg.active { background: var(--accent); color: #fff; font-weight: 600; }
 
   .layout {
-    display: grid; grid-template-columns: 310px minmax(0, 1fr);
-    min-height: calc(100vh - 60px);
+    display: grid; grid-template-columns: 306px minmax(0, 1fr);
+    min-height: calc(100vh - 58px);
   }
   .sidebar {
     background: var(--surface); border-right: 1px solid var(--border);
-    padding: 14px 12px; position: sticky; top: 59px; height: calc(100vh - 59px);
-    overflow-y: auto;
+    padding: 12px 10px; position: sticky; top: 56px; height: calc(100vh - 56px);
+    overflow-y: auto; display: flex; flex-direction: column;
+  }
+  .sidebar-scroll { flex: 1; }
+  .sidebar-footer {
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    font-size: 11px; color: var(--muted); line-height: 1.6;
+  }
+  kbd {
+    display: inline-block; padding: 0 5px; font-size: 10.5px; font-family: var(--font-mono);
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; color: var(--text);
   }
   .nav-section-title {
     font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
-    color: var(--muted); margin: 14px 8px 6px;
+    color: var(--muted); margin: 12px 8px 6px;
   }
   .nav-section-title:first-child { margin-top: 2px; }
   .nav-item {
@@ -954,74 +2275,142 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     border: 1px solid transparent; transition: background 0.12s;
   }
   .nav-item:hover { background: var(--surface-2); }
-  .nav-item.active {
-    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
-  }
+  .nav-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .nav-item-main { min-width: 0; flex: 1; }
   .nav-item-title { font-weight: 600; font-size: 13px; word-break: break-word; }
   .nav-item-sub { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .nav-check { margin-top: 2px; cursor: pointer; accent-color: var(--green); }
+  .progress-bar { height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
+  .progress-fill { height: 100%; background: var(--green); transition: width 0.2s; }
 
-  .main { padding: 20px 24px 80px; min-width: 0; }
+  .main { padding: 18px 22px 90px; min-width: 0; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 16px 18px; margin-bottom: 16px; box-shadow: var(--shadow);
+    padding: 15px 18px; margin-bottom: 15px; box-shadow: var(--shadow);
   }
-  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card h3 { margin: 14px 0 8px; font-size: 13.5px; color: var(--text); display: flex; align-items: center; gap: 6px; }
   .kpi-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-    gap: 12px; margin-bottom: 16px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: 11px; margin-bottom: 15px;
   }
   .kpi {
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px 14px;
+    padding: 11px 14px;
   }
-  .kpi.clickable { cursor: pointer; transition: border-color 0.15s; }
-  .kpi.clickable:hover { border-color: var(--accent); }
+  .kpi.clickable { cursor: pointer; transition: border-color 0.15s, transform 0.1s; }
+  .kpi.clickable:hover { border-color: var(--accent); transform: translateY(-1px); }
   .kpi-label { font-size: 12px; color: var(--muted); }
-  .kpi-val { font-size: 18px; font-weight: 700; margin-top: 4px; }
-  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .kpi-val { font-size: 17px; font-weight: 700; margin-top: 4px; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
 
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td {
-    text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
-    vertical-align: top;
-  }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { font-size: 12px; color: var(--muted); background: var(--surface-2); font-weight: 600; }
+  tr.row-warn { background: var(--amber-bg); }
+  tr.row-danger { background: var(--red-bg); }
   .loc-link {
     color: var(--accent); font-family: var(--font-mono); font-size: 12px;
     text-decoration: none; cursor: pointer; border-bottom: 1px dashed var(--accent);
   }
   .loc-link:hover { opacity: 0.8; }
 
-  .focus-list { margin: 0; padding-left: 18px; }
-  .focus-list li { margin-bottom: 8px; }
+  /* 隐式决策卡片 */
+  .imp-card {
+    border: 1px solid var(--border); border-left: 4px solid var(--purple);
+    border-radius: 8px; padding: 10px 13px; margin-bottom: 9px; background: var(--surface);
+  }
+  .imp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+  .imp-meta { font-size: 12.5px; margin-top: 5px; color: var(--muted); }
+  .imp-meta strong { color: var(--text); }
 
-  .group-header {
+  /* 全景 SVG */
+  .arch-wrap {
+    overflow-x: auto; padding: 10px 4px; border: 1px solid var(--border);
+    border-radius: 8px; background: var(--ctx-bg);
+  }
+  .arch-node { cursor: pointer; transition: filter 0.15s; }
+  .arch-node:hover { filter: brightness(0.95); }
+  .arch-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; align-items: center; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+  /* 调用点折叠 */
+  details.inline-det { margin-top: 6px; }
+  details.inline-det summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 600; user-select: none; }
+  .callsite-list {
+    margin-top: 6px; padding: 6px 8px; background: var(--ctx-bg); border: 1px solid var(--border);
+    border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px; max-height: 200px; overflow-y: auto;
+  }
+  .callsite-row { padding: 2px 0; border-bottom: 1px dashed var(--border); display: flex; gap: 8px; }
+  .callsite-row:last-child { border-bottom: none; }
+  .callsite-code { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 折叠全绿表格 */
+  details.fold-card { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); margin-top: 10px; }
+  details.fold-card summary { padding: 9px 12px; cursor: pointer; font-weight: 600; font-size: 13px; user-select: none; }
+  details.fold-card[open] summary { border-bottom: 1px solid var(--border); }
+  .fold-body { background: var(--surface); padding: 8px 10px; border-radius: 0 0 8px 8px; }
+
+  /* Sticky 分组头与调用链导览条 */
+  .group-sticky {
+    position: sticky; top: 56px; z-index: 30;
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 14px 18px; margin-bottom: 12px; box-shadow: var(--shadow);
+    padding: 12px 16px; margin-bottom: 14px; box-shadow: var(--shadow);
   }
-  .group-header-top {
-    display: flex; justify-content: space-between; align-items: flex-start;
-    gap: 12px; flex-wrap: wrap;
-  }
-  .group-desc { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
-
-  /* 调用链导览条 */
+  .group-header-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .group-desc { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; }
   .flow-strip {
-    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-    margin-top: 12px; padding: 10px 12px; border-radius: 8px;
+    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+    margin-top: 10px; padding: 8px 10px; border-radius: 8px;
     background: var(--surface-2); border: 1px solid var(--border);
   }
   .flow-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-right: 4px; }
   .flow-node {
-    font-family: var(--font-mono); font-size: 12px; padding: 3px 9px;
+    font-family: var(--font-mono); font-size: 11.5px; padding: 3px 9px;
     border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
-    font-weight: 600;
+    font-weight: 600; cursor: pointer; color: var(--text); transition: all 0.14s;
   }
-  .flow-arrow { color: var(--muted); font-weight: 700; font-size: 12px; }
+  .flow-node.st-new { border-color: var(--green); }
+  .flow-node.st-modified { border-color: var(--amber); }
+  .flow-node.st-reuse { border-style: dashed; }
+  .flow-node:hover { border-color: var(--accent); color: var(--accent); }
+  .flow-node.active-step { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .flow-arrow { color: var(--muted); font-weight: 700; font-size: 11px; }
 
-  /* 本组文件速览条 */
+  /* Walkthrough 步骤卡片 */
+  .step-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    margin-bottom: 18px; overflow: hidden; box-shadow: var(--shadow);
+    scroll-margin-top: 185px;
+  }
+  .step-card.step-read { border-color: var(--green); opacity: 0.92; }
+  .step-card.step-focused { outline: 2px solid var(--accent); }
+  .step-head {
+    background: var(--surface-2); padding: 10px 15px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 2px 9px; border-radius: 6px; background: var(--accent); color: #fff;
+    font-size: 12px; font-weight: 700; font-family: var(--font-mono);
+  }
+  .step-narrative {
+    margin: 12px 15px; padding: 10px 14px; border-left: 4px solid var(--accent);
+    background: var(--accent-soft); border-radius: 0 8px 8px 0;
+    font-size: 13.5px; line-height: 1.65; color: var(--text);
+  }
+  .ctx-box {
+    margin: 0 15px 12px; border: 1px dashed var(--border); border-radius: 8px; background: var(--ctx-bg);
+  }
+  .ctx-box summary {
+    padding: 7px 12px; cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600;
+  }
+  .step-foot {
+    padding: 9px 15px; background: var(--surface-2); border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+
+  /* 文件速览与工具条 */
   .file-outline {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px;
@@ -1031,22 +2420,36 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .outline-pill {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
     border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2);
-    font-size: 12px; font-family: var(--font-mono); cursor: pointer;
+    font-size: 12px; font-family: var(--font-mono); cursor: pointer; color: var(--text);
   }
   .outline-pill:hover { border-color: var(--accent); color: var(--accent); }
+  .toolbar-btns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
   .file-card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    margin-bottom: 16px; overflow: hidden; box-shadow: var(--shadow);
+    margin-bottom: 15px; overflow: hidden; box-shadow: var(--shadow);
   }
   .file-header {
     background: var(--surface-2); padding: 9px 14px; border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     cursor: pointer; user-select: none; flex-wrap: wrap;
   }
-  .file-path { font-family: var(--font-mono); font-size: 13px; font-weight: 600; word-break: break-all; }
+  .file-path { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; word-break: break-all; }
   .stat-add { color: var(--green); font-family: var(--font-mono); font-weight: 600; }
   .stat-del { color: var(--red); font-family: var(--font-mono); font-weight: 600; }
+
+  /* 测试规格折叠清单 */
+  .test-spec-list { padding: 8px 14px; background: var(--ctx-bg); }
+  .test-spec-item {
+    border: 1px solid var(--border); border-radius: 7px; margin-bottom: 7px; background: var(--surface);
+    overflow: hidden;
+  }
+  .test-spec-head {
+    padding: 7px 11px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    cursor: pointer; flex-wrap: wrap; font-size: 12.5px;
+  }
+  .test-spec-head:hover { background: var(--surface-2); }
+  .test-spec-name { font-family: var(--font-mono); font-weight: 600; color: var(--text); }
 
   .diff-wrap { overflow-x: auto; background: var(--code-bg); }
   .diff-table {
@@ -1055,23 +2458,31 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .diff-table td { padding: 0; border: none; vertical-align: top; }
   .hunk-row td {
-    background: var(--hunk-bg); color: var(--muted); padding: 4px 10px;
+    background: var(--hunk-bg); color: var(--muted); padding: 5px 10px;
     font-size: 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
   }
-  .hunk-sym { color: var(--accent); font-weight: 700; margin-right: 8px; }
+  .hunk-row.hunk-active td { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .hunk-row.hunk-read td { opacity: 0.72; }
+  .hunk-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hunk-sym { color: var(--accent); font-weight: 700; margin-right: 6px; }
+  .expand-row td {
+    background: var(--surface-2); color: var(--accent); padding: 3px 12px;
+    font-size: 11.5px; text-align: center; cursor: pointer; border-bottom: 1px solid var(--border);
+    font-family: var(--font-sans); font-weight: 600;
+  }
+  .expand-row td:hover { background: var(--accent-soft); }
   .ln-col {
     width: 48px; min-width: 48px; text-align: right; padding: 0 8px !important;
     color: var(--muted); user-select: none; border-right: 1px solid var(--border) !important;
     position: relative;
   }
   .sign-col { width: 20px; text-align: center; user-select: none; color: var(--muted); }
-  .code-col {
-    white-space: pre-wrap; word-break: break-all; padding: 0 10px 0 4px !important;
-  }
+  .code-col { white-space: pre-wrap; word-break: break-all; padding: 0 10px 0 4px !important; }
   .diff-row.add .code-col, .diff-row.add .sign-col { background: var(--green-line); }
   .diff-row.add .ln-col { background: var(--green-num); }
   .diff-row.del .code-col, .diff-row.del .sign-col { background: var(--red-line); }
   .diff-row.del .ln-col { background: var(--red-num); }
+  .diff-row.ext-ctx .code-col, .diff-row.ext-ctx .ln-col { background: var(--ctx-bg); opacity: 0.88; }
   .diff-row.flash td { background: var(--highlight) !important; transition: background 0.8s; }
 
   .add-cmt-btn {
@@ -1095,13 +2506,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .ai-card.accepted { border-left: 4px solid var(--green); }
   .ai-card.rejected { opacity: 0.55; border-left: 4px solid var(--muted); }
   .ai-card.pending { border-left: 4px solid var(--amber); }
+  .ai-card.fixed { border-left: 4px solid var(--green); background: var(--green-line); }
   .human-card { border-left: 4px solid var(--accent); }
-  .card-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 8px; flex-wrap: wrap; margin-bottom: 6px;
-  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; }
   .card-body { font-size: 13px; white-space: pre-wrap; margin: 4px 0; }
-  .card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+  .card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; align-items: center; }
 
   textarea, select, input[type="text"] {
     width: 100%; font-family: var(--font-sans); font-size: 13px;
@@ -1122,24 +2531,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   [data-theme="dark"] .tok-num { color: #79c0ff; }
 
   .drawer-mask {
-    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 60;
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 70;
     display: none; justify-content: flex-end;
   }
   .drawer-mask.open { display: flex; }
   .drawer {
-    width: min(620px, 95vw); height: 100vh; background: var(--surface);
+    width: min(640px, 95vw); height: 100vh; background: var(--surface);
     border-left: 1px solid var(--border); display: flex; flex-direction: column;
-    box-shadow: -6px 0 24px rgba(0, 0, 0, 0.2);
+    box-shadow: -6px 0 24px rgba(0, 0, 0, 0.22);
   }
-  .drawer-head {
-    padding: 14px 18px; border-bottom: 1px solid var(--border);
-    display: flex; justify-content: space-between; align-items: center;
-  }
-  .drawer-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
-  .drawer-foot {
-    padding: 12px 18px; border-top: 1px solid var(--border);
-    display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
-  }
+  .drawer-head { padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .drawer-body { padding: 15px 18px; overflow-y: auto; flex: 1; }
+  .drawer-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .prompt-preview {
     background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
     padding: 12px; font-family: var(--font-mono); font-size: 12px;
@@ -1152,11 +2555,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     opacity: 0; transform: translateY(10px); transition: all 0.2s; pointer-events: none;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
-  .empty-tip { color: var(--muted); font-size: 13px; padding: 10px 0; }
+  .empty-tip { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  .focus-list { margin: 0; padding-left: 18px; }
+  .focus-list li { margin-bottom: 7px; }
 
-  @media (max-width: 900px) {
+  @media (max-width: 920px) {
     .layout { grid-template-columns: 1fr; }
     .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    .group-sticky { position: static; }
   }
 </style>
 </head>
@@ -1169,6 +2575,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <span class="badge" id="verdictBadge"></span>
       <span class="badge b-info" id="statsBadge"></span>
+      <span class="badge b-muted" id="readProgressBadge"></span>
     </div>
     <div class="top-actions">
       <button class="btn" id="btnViewMode" title="切换 Unified / Split 双栏视图">视图：Unified</button>
@@ -1214,16 +2621,27 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <script>
 (function () {
   const DATA = JSON.parse(document.getElementById("review-payload").textContent);
-  const STORAGE_KEY = "reviewdeck_local_v2::" + (DATA.meta.changeDir || DATA.meta.title) + "::r" + (DATA.meta.round || 1);
+  const STORAGE_KEY = "reviewdeck_local_v3::" + (DATA.meta.changeDir || DATA.meta.title) + "::r" + (DATA.meta.round || 1);
 
   const defaultState = {
     viewMode: "unified",
     theme: "light",
     activeTab: "overview",
+    groupMode: {},          // gid -> "walkthrough" | "diff"
+    activeStep: {},         // gid -> step index (1-based)
+    stepFocusMode: false,   // true = 单步聚焦, false = 全部步骤平铺
     findingFilter: "ALL",
-    coreOnly: false,
+    coreOnly: true,         // 默认折叠 DTO/胶水/import
+    foldTests: true,        // 默认将单测折叠成规格清单
+    unreadOnly: false,
+    prevOnly: false,
     reviewedGroups: {},
-    aiDecisions: {},
+    readHunks: {},          // hid -> true
+    readSteps: {},          // "gid:stepIdx" -> true
+    fullMethodHunks: {},    // hid -> true (展开完整方法)
+    expandedContext: {},    // hid -> { up: 0, down: 0 }
+    ackBehaviors: {},       // B-1 -> true
+    aiDecisions: {},        // fid -> { status, note }
     humanComments: [],
     globalNote: ""
   };
@@ -1232,7 +2650,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        return Object.assign({}, defaultState, JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        return Object.assign({}, JSON.parse(JSON.stringify(defaultState)), parsed);
       }
     } catch (_) {}
     const st = JSON.parse(JSON.stringify(defaultState));
@@ -1250,6 +2669,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   function saveState() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch (_) {}
     updateCartBadge();
+    updateReadProgressBadge();
   }
 
   const hunkById = {};
@@ -1267,35 +2687,56 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   }
 
+  function isTestFilePath(fp) {
+    const p = String(fp || "").toLowerCase();
+    return p.includes("/src/test/") || p.endsWith("test.java") || p.endsWith("tests.java");
+  }
+
+  function isCoreHunk(h) {
+    return h && !h.isBoilerplate && !isTestFilePath(h.file);
+  }
+
+  function getGroupMode(group) {
+    if (!group || !group.steps || !group.steps.length) return "diff";
+    return STATE.groupMode[group.id] || "walkthrough";
+  }
+
   function resolveCommentGroupId(filePath, lineNum) {
     const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
     const f = fileByPath[norm];
     if (!f || !f.hunks || !f.hunks.length) return null;
     if (lineNum && lineNum > 0) {
       for (const h of f.hunks) {
-        if (h.lines && h.lines.some(l => l.newLine === lineNum)) {
-          return hunkToGroupId[h.id] || null;
-        }
+        if (h.lines && h.lines.some(l => l.newLine === lineNum)) return hunkToGroupId[h.id] || null;
         const end = h.newStart + Math.max(h.newCount - 1, 0);
-        if (lineNum >= h.newStart && lineNum <= end) {
-          return hunkToGroupId[h.id] || null;
-        }
+        if (lineNum >= h.newStart && lineNum <= end) return hunkToGroupId[h.id] || null;
       }
       let nearest = f.hunks[0];
       let bestDist = Math.abs(nearest.newStart - lineNum);
       for (const h of f.hunks) {
-        const dist = Math.min(
-          Math.abs(h.newStart - lineNum),
-          Math.abs(h.newStart + Math.max(h.newCount - 1, 0) - lineNum)
-        );
-        if (dist < bestDist) {
-          bestDist = dist;
-          nearest = h;
-        }
+        const dist = Math.min(Math.abs(h.newStart - lineNum), Math.abs(h.newStart + Math.max(h.newCount - 1, 0) - lineNum));
+        if (dist < bestDist) { bestDist = dist; nearest = h; }
       }
       return hunkToGroupId[nearest.id] || null;
     }
     return hunkToGroupId[f.hunks[0].id] || null;
+  }
+
+  function resolveStepForLocation(group, filePath, lineNum) {
+    if (!group || !group.steps || !group.steps.length) return null;
+    const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    for (const s of group.steps) {
+      for (const hid of (s.hunkIds || [])) {
+        const h = hunkById[hid];
+        if (!h || h.file !== norm) continue;
+        if (!lineNum) return s.index;
+        const end = h.newStart + Math.max(h.newCount - 1, 0);
+        if (lineNum >= h.newStart && lineNum <= end) return s.index;
+        if (h.methodRange && lineNum >= h.methodRange[0] && lineNum <= h.methodRange[1]) return s.index;
+      }
+      if (s.file === norm && (!lineNum || Math.abs((s.line || 0) - lineNum) <= 25)) return s.index;
+    }
+    return null;
   }
 
   function groupDisplayTitle(gid) {
@@ -1306,10 +2747,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   function esc(str) {
     return String(str == null ? "" : str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function toast(msg) {
@@ -1317,20 +2755,49 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.remove("show"), 2400);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2500);
   }
 
-  const TOKEN_RE = /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b(?:package|import|public|private|protected|class|interface|enum|record|extends|implements|static|final|void|return|if|else|for|while|switch|case|default|try|catch|finally|throw|throws|new|this|super|boolean|int|long|double|float|byte|short|char|true|false|null|var|SELECT|FROM|WHERE|UPDATE|SET|INSERT|INTO|VALUES|DELETE|AND|OR|LIMIT|ORDER|BY|GROUP|AS)\b|\b\d+(?:\.\d+)?[LlFfDd]?\b)/gm;
+  function updateUrlHash() {
+    try {
+      if (STATE.activeTab === "overview") {
+        history.replaceState(null, "", "#overview");
+      } else if (STATE.activeTab.startsWith("group:")) {
+        const gid = STATE.activeTab.slice(6);
+        const g = DATA.groups.find(x => x.id === gid);
+        const mode = g ? getGroupMode(g) : "diff";
+        const step = STATE.activeStep[gid];
+        let h = "#group=" + encodeURIComponent(gid) + "&mode=" + mode;
+        if (mode === "walkthrough" && step) h += "&step=" + step;
+        history.replaceState(null, "", h);
+      }
+    } catch (_) {}
+  }
+
+  function applyHashOnInit() {
+    const raw = (location.hash || "").replace(/^#/, "");
+    if (!raw) return;
+    if (raw === "overview") { STATE.activeTab = "overview"; return; }
+    const params = new URLSearchParams(raw);
+    const gid = params.get("group");
+    if (gid && DATA.groups.some(g => g.id === gid)) {
+      STATE.activeTab = "group:" + gid;
+      const m = params.get("mode");
+      if (m === "walkthrough" || m === "diff") STATE.groupMode[gid] = m;
+      const st = Number(params.get("step") || 0);
+      if (st > 0) STATE.activeStep[gid] = st;
+    }
+  }
+
+  const TOKEN_RE = /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b(?:package|import|public|private|protected|class|interface|enum|record|extends|implements|static|final|void|return|if|else|for|while|switch|case|default|try|catch|finally|throw|throws|new|this|super|boolean|int|long|double|float|byte|short|char|true|false|null|var|SELECT|FROM|WHERE|UPDATE|SET|INSERT|INTO|VALUES|DELETE|AND|OR|LIMIT|ORDER|BY|GROUP|AS|COALESCE|SUM|COUNT|FOR|ALTER|TABLE|CREATE|COLUMN|INDEX|UNIQUE|KEY)\b|\b\d+(?:\.\d+)?[LlFfDd]?\b)/gm;
   function highlightCode(text) {
     const raw = String(text == null ? "" : text);
     const trimmed = raw.trim();
     if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("--")) {
       return '<span class="tok-cmt">' + esc(raw) + '</span>';
     }
-    let out = "";
-    let last = 0;
+    let out = "", last = 0, m;
     TOKEN_RE.lastIndex = 0;
-    let m;
     while ((m = TOKEN_RE.exec(raw)) !== null) {
       if (m.index > last) out += esc(raw.slice(last, m.index));
       const tok = m[0];
@@ -1352,7 +2819,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (r === "low" || r === "低") return '<span class="badge b-low">低风险</span>';
     return '<span class="badge b-medium">中风险</span>';
   }
-
   function kindBadge(kind) {
     const k = String(kind || "feature").toLowerCase();
     if (k === "impact") return '<span class="badge b-warn">存量影响</span>';
@@ -1360,7 +2826,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (k === "tests") return '<span class="badge b-pass">测试验证</span>';
     return '<span class="badge b-info">业务功能</span>';
   }
-
   function roleBadge(roleInfo, fpath) {
     if (roleInfo && roleInfo.label) {
       const r = roleInfo.role || "core";
@@ -1368,51 +2833,80 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         : r === "sql" ? "b-warn" : r === "test" ? "b-pass" : "b-muted";
       return `<span class="badge ${cls}">${esc(roleInfo.label)}</span>`;
     }
-    // 未显式声明时按 Java 路径自动推断角色
     const p = String(fpath || "").toLowerCase();
-    if (p.includes("/test/") || p.endsWith("test.java")) return '<span class="badge b-pass">单测</span>';
+    if (isTestFilePath(p)) return '<span class="badge b-pass">单测</span>';
     if (p.includes("/controller/")) return '<span class="badge b-purple">入口</span>';
     if (p.includes("/service/")) return '<span class="badge b-high">核心逻辑</span>';
     if (p.includes("/mapper/") || p.endsWith(".xml") || p.endsWith(".sql")) return '<span class="badge b-warn">SQL/数据</span>';
-    if (p.includes("/dto/") || p.includes("/entity/")) return '<span class="badge b-muted">DTO/模型</span>';
+    if (p.includes("/dto/") || p.includes("/entity/") || p.includes("/rpc/")) return '<span class="badge b-muted">DTO/契约</span>';
     return '<span class="badge b-muted">改动</span>';
   }
-
   function isBoilerplateRole(roleInfo, fpath) {
-    if (roleInfo && typeof roleInfo.defaultCollapsed === "boolean") {
-      return roleInfo.defaultCollapsed;
-    }
+    if (roleInfo && typeof roleInfo.defaultCollapsed === "boolean") return roleInfo.defaultCollapsed;
     if (roleInfo && (roleInfo.role === "dto" || roleInfo.role === "shared")) return true;
     const p = String(fpath || "").toLowerCase();
-    return p.includes("/dto/") || p.includes("/entity/");
+    return p.includes("/dto/") || p.includes("/entity/") || p.includes("/rpc/");
   }
-
   function sevBadge(sev) {
     if (sev === "P0") return '<span class="badge b-block">P0 阻断</span>';
     if (sev === "P1") return '<span class="badge b-warn">P1 高风险</span>';
     return '<span class="badge b-info">P2 建议</span>';
   }
+  function evidenceBadge(level, label) {
+    if (level === "verified") return `<span class="badge b-pass">${esc(label || "🔒 脚本核验")}</span>`;
+    if (level === "partial") return `<span class="badge b-info">${esc(label || "🔒 单测通过 · 待 /verify")}</span>`;
+    if (level === "static") return `<span class="badge b-muted">${esc(label || "🔒 源码锚点已核验")}</span>`;
+    if (level === "broken") return `<span class="badge b-block">${esc(label || "⚠️ 核验异常")}</span>`;
+    return `<span class="badge b-warn">${esc(label || "🤖 AI 声明，未核验")}</span>`;
+  }
+  function locWarnBadge(locStatus) {
+    if (locStatus === "line_oob" || locStatus === "file_missing") {
+      return '<span class="badge b-block" title="脚本校验该文件或行号在工作区中无效">⚠️ 行号异常</span>';
+    }
+    return "";
+  }
 
   function countActionableItems() {
     let n = 0;
     for (const c of DATA.aiComments) {
-      const d = STATE.aiDecisions[c.id];
-      if (d && d.status === "accepted") n++;
+      if (!c.fixedInLoop && (STATE.aiDecisions[c.id] || {}).status === "accepted") n++;
     }
     n += STATE.humanComments.length;
     if ((STATE.globalNote || "").trim()) n++;
     return n;
   }
 
+  function countHumanDecisionsPending() {
+    const pendingAi = DATA.aiComments.filter(c => !c.fixedInLoop && ((STATE.aiDecisions[c.id] || {}).status || "pending") === "pending").length;
+    const unackedB = (DATA.behaviorChanges || []).filter(b => b.needsAck && !STATE.ackBehaviors[b.id]).length;
+    const impDec = (DATA.implicitDecisions || []).length;
+    const fp = (DATA.focusPoints || []).length;
+    return pendingAi + unackedB + impDec + fp;
+  }
+
   function updateCartBadge() {
     document.getElementById("cartCount").textContent = String(countActionableItems());
+  }
+
+  function updateReadProgressBadge() {
+    const coreHunks = Object.values(hunkById).filter(isCoreHunk);
+    const readCore = coreHunks.filter(h => STATE.readHunks[h.id]);
+    const unreadLines = coreHunks.filter(h => !STATE.readHunks[h.id]).reduce((s, h) => s + (h.additions || 0) + (h.deletions || 0), 0);
+    const el = document.getElementById("readProgressBadge");
+    if (el) {
+      el.textContent = `核心进度: ${readCore.length}/${coreHunks.length} 块 (剩 ${unreadLines} 行)`;
+      el.className = "badge " + (unreadLines === 0 && coreHunks.length ? "b-pass" : "b-muted");
+    }
   }
 
   function renderTopbar() {
     document.documentElement.setAttribute("data-theme", STATE.theme);
     document.getElementById("topTitle").textContent = DATA.meta.title || "Java Spec CR 审阅台";
+    const baseHead = DATA.meta.baseCommit && DATA.meta.baseCommit !== DATA.meta.headCommit
+      ? DATA.meta.baseCommit + "→" + DATA.meta.headCommit
+      : DATA.meta.headCommit;
     document.getElementById("topMeta").textContent =
-      [DATA.meta.repo, DATA.meta.branch, DATA.meta.headCommit, DATA.meta.changeDir, "Round " + DATA.meta.round]
+      [DATA.meta.repo, DATA.meta.branch, baseHead, DATA.meta.changeDir, "Round " + DATA.meta.round]
         .filter(Boolean).join(" · ");
 
     const v = DATA.meta.verdict || "PASS";
@@ -1426,47 +2920,56 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     document.getElementById("btnViewMode").textContent =
       "视图：" + (STATE.viewMode === "unified" ? "Unified" : "Split 双栏");
     updateCartBadge();
+    updateReadProgressBadge();
   }
 
   function renderSidebar() {
     const sb = document.getElementById("sidebar");
-    const p0 = DATA.aiComments.filter(c => c.severity === "P0" && !c.fixedInLoop).length;
-    const p1 = DATA.aiComments.filter(c => c.severity === "P1" && !c.fixedInLoop).length;
-    const p2 = DATA.aiComments.filter(c => c.severity === "P2" && !c.fixedInLoop).length;
+    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+    const p0 = activeAis.filter(c => c.severity === "P0").length;
+    const p1 = activeAis.filter(c => c.severity === "P1").length;
+    const p2 = activeAis.filter(c => c.severity === "P2").length;
+    const needDec = countHumanDecisionsPending();
 
-    let html = '<div class="nav-section-title">一页拍板总览（Go / No-Go）</div>';
+    let html = '<div class="sidebar-scroll">';
+    html += '<div class="nav-section-title">一页拍板总览（Go / No-Go）</div>';
     html += `
       <div class="nav-item ${STATE.activeTab === "overview" ? "active" : ""}" data-tab="overview">
         <div class="nav-item-main">
-          <div class="nav-item-title">总览 · 失败模式 · 影响面 · 规范</div>
+          <div class="nav-item-title">总览 · 决策 · 全景图 · 影响面</div>
           <div class="nav-item-sub">
+            ${needDec ? '<span class="badge b-warn" style="padding:0 6px;font-size:10.5px;">待决:' + needDec + '</span>' : '<span class="badge b-pass" style="padding:0 6px;font-size:10.5px;">已清</span>'}
             <span>P0:${p0} P1:${p1} P2:${p2}</span>
-            <span>失败模式:${DATA.failureModes.length}</span>
-            <span>影响面:${DATA.impactAnalysis.length}</span>
           </div>
         </div>
       </div>
     `;
 
-    html += '<div class="nav-section-title">代码审阅分组（按功能 / 影响面）</div>';
+    html += '<div class="nav-section-title">代码审阅分组（按业务功能 / 影响面）</div>';
     if (!DATA.groups.length) {
       html += '<div class="empty-tip" style="padding:8px;">当前工作区暂无代码 Diff</div>';
     }
     DATA.groups.forEach((g, idx) => {
       const filesSet = new Set(g.hunkIds.map(id => hunkById[id] && hunkById[id].file).filter(Boolean));
-      const gAis = DATA.aiComments.filter(c => !c.fixedInLoop && resolveCommentGroupId(c.file, c.line) === g.id);
+      const gAis = activeAis.filter(c => resolveCommentGroupId(c.file, c.line) === g.id);
       const gp0 = gAis.filter(c => c.severity === "P0").length;
       const gp1 = gAis.filter(c => c.severity === "P1").length;
       const gp2 = gAis.filter(c => c.severity === "P2").length;
       const gHuman = STATE.humanComments.filter(h => resolveCommentGroupId(h.file, h.line) === g.id).length;
+
+      const coreIds = g.hunkIds.filter(id => isCoreHunk(hunkById[id]));
+      const readCnt = coreIds.filter(id => STATE.readHunks[id]).length;
+      const pct = coreIds.length ? Math.round(readCnt * 100 / coreIds.length) : (STATE.reviewedGroups[g.id] ? 100 : 0);
+
       const sevTags = [
-        gp0 ? '<span class="badge b-block" style="padding:0 6px;font-size:11px;">P0:' + gp0 + '</span>' : '',
-        gp1 ? '<span class="badge b-warn" style="padding:0 6px;font-size:11px;">P1:' + gp1 + '</span>' : '',
-        gp2 ? '<span class="badge b-info" style="padding:0 6px;font-size:11px;">P2:' + gp2 + '</span>' : '',
-        gHuman ? '<span class="badge b-muted" style="padding:0 6px;font-size:11px;">人工:' + gHuman + '</span>' : ''
+        gp0 ? '<span class="badge b-block" style="padding:0 5px;font-size:10.5px;">P0:' + gp0 + '</span>' : '',
+        gp1 ? '<span class="badge b-warn" style="padding:0 5px;font-size:10.5px;">P1:' + gp1 + '</span>' : '',
+        gp2 ? '<span class="badge b-info" style="padding:0 5px;font-size:10.5px;">P2:' + gp2 + '</span>' : '',
+        gHuman ? '<span class="badge b-purple" style="padding:0 5px;font-size:10.5px;">批注:' + gHuman + '</span>' : ''
       ].filter(Boolean).join("");
       const checked = !!STATE.reviewedGroups[g.id];
       const active = STATE.activeTab === "group:" + g.id;
+      const hasWalk = g.steps && g.steps.length > 0;
       html += `
         <div class="nav-item ${active ? "active" : ""}" data-tab="group:${esc(g.id)}">
           <div class="nav-item-main">
@@ -1474,14 +2977,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <div class="nav-item-sub">
               ${kindBadge(g.kind)}
               ${riskBadge(g.risk)}
+              ${hasWalk ? '<span class="badge b-muted" style="padding:0 5px;font-size:10.5px;">' + g.steps.length + '步导读</span>' : ''}
               <span>${filesSet.size} 文件</span>
               ${sevTags}
             </div>
+            <div class="progress-bar" title="核心代码块已读 ${readCnt}/${coreIds.length}"><div class="progress-fill" style="width:${pct}%"></div></div>
           </div>
           <input type="checkbox" class="nav-check" data-check-group="${esc(g.id)}" ${checked ? "checked" : ""} title="标记该组已审阅" />
         </div>
       `;
     });
+    html += '</div>';
+
+    html += `
+      <div class="sidebar-footer">
+        <div><strong>快捷键</strong>：<kbd>j</kbd>/<kbd>k</kbd> 上下块 · <kbd>r</kbd> 标已读</div>
+        <div><kbd>w</kbd> 切换导读/Diff · <kbd>n</kbd> 下一个发现</div>
+      </div>
+    `;
 
     sb.innerHTML = html;
     sb.querySelectorAll(".nav-item").forEach(el => {
@@ -1489,31 +3002,72 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (e.target.classList.contains("nav-check")) return;
         STATE.activeTab = el.getAttribute("data-tab");
         saveState();
+        updateUrlHash();
         renderAll();
+        window.scrollTo({ top: 0, behavior: "instant" });
       });
     });
     sb.querySelectorAll(".nav-check").forEach(chk => {
       chk.addEventListener("change", () => {
         const gid = chk.getAttribute("data-check-group");
         STATE.reviewedGroups[gid] = chk.checked;
+        const g = DATA.groups.find(x => x.id === gid);
+        if (g && chk.checked) {
+          g.hunkIds.forEach(hid => { STATE.readHunks[hid] = true; });
+        }
         saveState();
+        renderSidebar();
       });
     });
   }
 
-  function jumpToLocation(filePath, lineNum) {
+  function jumpToGroupStep(groupId, stepIdx) {
+    const g = DATA.groups.find(x => x.id === groupId);
+    if (!g) return;
+    STATE.activeTab = "group:" + groupId;
+    if (stepIdx && g.steps && g.steps.length) {
+      STATE.groupMode[groupId] = "walkthrough";
+      STATE.activeStep[groupId] = stepIdx;
+    }
+    saveState();
+    updateUrlHash();
+    renderAll();
+    setTimeout(() => {
+      if (stepIdx) {
+        const card = document.querySelector(`[data-step-card="${stepIdx}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+          card.classList.add("step-focused");
+          setTimeout(() => card.classList.remove("step-focused"), 1500);
+        }
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }, 60);
+  }
+
+  function jumpToLocation(filePath, lineNum, preferDiff) {
     const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
     const targetGroupId = resolveCommentGroupId(norm, lineNum);
     if (!targetGroupId) {
-      toast("未在本次 Diff 中找到位置: " + norm + (lineNum ? ":" + lineNum : ""));
+      toast("该位置不在本次 Diff 中: " + norm + (lineNum ? ":" + lineNum : ""));
       return;
     }
+    const g = DATA.groups.find(x => x.id === targetGroupId);
     STATE.activeTab = "group:" + targetGroupId;
+    const matchedStep = !preferDiff ? resolveStepForLocation(g, norm, lineNum) : null;
+    if (matchedStep && getGroupMode(g) === "walkthrough") {
+      STATE.activeStep[targetGroupId] = matchedStep;
+    } else if (preferDiff || !matchedStep) {
+      STATE.groupMode[targetGroupId] = "diff";
+      STATE.coreOnly = false;
+      STATE.foldTests = false;
+    }
     saveState();
+    updateUrlHash();
     renderAll();
 
     setTimeout(() => {
-      // 确保目标文件卡片处于展开状态
       const card = document.querySelector(`[data-file-card="${CSS.escape(norm)}"]`);
       if (card) {
         const body = card.querySelector(".file-body");
@@ -1522,13 +3076,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const sel = lineNum
         ? `[data-file="${CSS.escape(norm)}"][data-line="${lineNum}"]`
         : `[data-file-card="${CSS.escape(norm)}"]`;
-      const target = document.querySelector(sel) || card;
+      const target = document.querySelector(sel) || card || (matchedStep ? document.querySelector(`[data-step-card="${matchedStep}"]`) : null);
       if (target) {
         target.scrollIntoView({ behavior: "smooth", block: "center" });
         target.classList.add("flash");
-        setTimeout(() => target.classList.remove("flash"), 1400);
+        setTimeout(() => target.classList.remove("flash"), 1500);
       }
-    }, 60);
+    }, 80);
   }
 
   function bindLocationLinks(root) {
@@ -1538,138 +3092,342 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         jumpToLocation(el.getAttribute("data-jump-file"), Number(el.getAttribute("data-jump-line") || 0));
       });
     });
+    root.querySelectorAll("[data-jump-group]").forEach(el => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        jumpToGroupStep(el.getAttribute("data-jump-group"), Number(el.getAttribute("data-jump-step") || 0) || null);
+      });
+    });
   }
 
+  // -------------------------------------------------------------------------
+  // 交互式离线 SVG 变更全景调用图
+  // -------------------------------------------------------------------------
+  function renderArchitectureSvg() {
+    const graph = DATA.architectureGraph || { nodes: [], edges: [] };
+    const nodes = graph.nodes || [];
+    const edges = graph.edges || [];
+    if (!nodes.length) return '<div class="empty-tip">暂无调用图数据。</div>';
+
+    const nodeW = 200, nodeH = 56, gapX = 64, gapY = 30, padX = 20, padY = 20;
+    const pos = {};
+    let maxCol = 0, maxRow = 0;
+    nodes.forEach((nd, i) => {
+      const col = nd.col != null ? Number(nd.col) : (i % 4);
+      const row = nd.row != null ? Number(nd.row) : Math.floor(i / 4);
+      maxCol = Math.max(maxCol, col);
+      maxRow = Math.max(maxRow, row);
+      pos[nd.id] = {
+        x: padX + col * (nodeW + gapX),
+        y: padY + row * (nodeH + gapY),
+        w: nodeW,
+        h: nodeH,
+        nd
+      };
+    });
+    const svgW = Math.max(660, padX * 2 + (maxCol + 1) * nodeW + maxCol * gapX);
+    const svgH = Math.max(120, padY * 2 + (maxRow + 1) * nodeH + maxRow * gapY);
+
+    let edgeSvg = "";
+    for (const e of edges) {
+      const a = pos[e.from], b = pos[e.to];
+      if (!a || !b) continue;
+      let x1, y1, x2, y2, pathD, lx, ly;
+      if (a.x < b.x) {
+        x1 = a.x + a.w; y1 = a.y + a.h / 2;
+        x2 = b.x - 4; y2 = b.y + b.h / 2;
+        const mx = (x1 + x2) / 2;
+        pathD = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+        lx = mx; ly = (y1 + y2) / 2 - 6;
+      } else if (a.x === b.x) {
+        x1 = a.x + a.w / 2; y1 = a.y + a.h;
+        x2 = b.x + b.w / 2; y2 = b.y - 4;
+        pathD = `M ${x1} ${y1} L ${x2} ${y2}`;
+        lx = x1 + 8; ly = (y1 + y2) / 2;
+      } else {
+        x1 = a.x; y1 = a.y + a.h / 2;
+        x2 = b.x + b.w + 4; y2 = b.y + b.h / 2;
+        const mx = (x1 + x2) / 2;
+        pathD = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+        lx = mx; ly = (y1 + y2) / 2 - 6;
+      }
+      edgeSvg += `<path d="${pathD}" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arrowHead)" opacity="0.78" />`;
+      if (e.label) {
+        edgeSvg += `<text x="${lx}" y="${ly}" text-anchor="middle" font-size="10.5" fill="var(--muted)" font-family="var(--font-mono)">${esc(e.label)}</text>`;
+      }
+    }
+
+    let nodeSvg = "";
+    for (const nd of nodes) {
+      const p = pos[nd.id];
+      const st = String(nd.status || "modified").toLowerCase();
+      const fill = st === "new" ? "var(--green-bg)" : st === "reuse" ? "var(--surface-2)" : "var(--amber-bg)";
+      const stroke = st === "new" ? "var(--green)" : st === "reuse" ? "var(--border)" : "var(--amber)";
+      const dash = st === "reuse" ? 'stroke-dasharray="5,3"' : "";
+      const tag = st === "new" ? "新增" : st === "reuse" ? "复用/存量" : "修改";
+      const attrs = nd.groupId
+        ? `class="arch-node" data-jump-group="${esc(nd.groupId)}" data-jump-step="${nd.step || 0}"`
+        : `class="arch-node"`;
+      nodeSvg += `
+        <g ${attrs}>
+          <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.6" ${dash} />
+          <text x="${p.x + 10}" y="${p.y + 22}" font-size="12" font-weight="700" fill="var(--text)" font-family="var(--font-mono)">${esc(nd.label.slice(0, 26))}</text>
+          <text x="${p.x + 10}" y="${p.y + 41}" font-size="11" fill="var(--muted)" font-family="var(--font-sans)">${esc((nd.sub || tag).slice(0, 28))}</text>
+          <text x="${p.x + p.w - 8}" y="${p.y + 15}" text-anchor="end" font-size="9.5" font-weight="700" fill="${stroke}">${tag}</text>
+        </g>
+      `;
+    }
+
+    return `
+      <div class="arch-legend">
+        <span><span class="dot" style="background:var(--green-bg);border:1.5px solid var(--green);"></span>新增组件</span>
+        <span><span class="dot" style="background:var(--amber-bg);border:1.5px solid var(--amber);"></span>修改既有组件</span>
+        <span><span class="dot" style="background:var(--surface-2);border:1.5px dashed var(--muted);"></span>复用/存量</span>
+        <span style="margin-left:auto;color:var(--accent);">👆 点击任意节点直达对应导读步骤</span>
+      </div>
+      <div class="arch-wrap">
+        <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display:block;max-width:100%;height:auto;">
+          <defs>
+            <marker id="arrowHead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="var(--muted)" />
+            </marker>
+          </defs>
+          ${edgeSvg}
+          ${nodeSvg}
+        </svg>
+      </div>
+    `;
+  }
+
+  // -------------------------------------------------------------------------
+  // 总览页（按人类拍板顺序重排：结论+需决定 -> 全景图 -> 影响面 -> 失败模式 -> 决策落地 -> 折叠绿表）
+  // -------------------------------------------------------------------------
   function renderOverview() {
     const m = DATA.meta;
+    const sf = m.surefire || {};
     const gates = m.gates || {};
-    const rulePass = DATA.ruleLedger.filter(r => String(r.status || "").includes("合规") || r.status === "PASS").length;
-    const ruleFail = DATA.ruleLedger.filter(r => String(r.status || "").includes("违规") || r.status === "FAIL").length;
-    const p0 = DATA.aiComments.filter(c => c.severity === "P0" && !c.fixedInLoop).length;
-    const p1 = DATA.aiComments.filter(c => c.severity === "P1" && !c.fixedInLoop).length;
-    const p2 = DATA.aiComments.filter(c => c.severity === "P2" && !c.fixedInLoop).length;
-    const fmOk = DATA.failureModes.filter(f => String(f.status || "").includes("✅") || f.status === "PASS").length;
+    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+    const fixedAis = DATA.aiComments.filter(c => c.fixedInLoop);
+    const p0 = activeAis.filter(c => c.severity === "P0").length;
+    const p1 = activeAis.filter(c => c.severity === "P1").length;
+    const p2 = activeAis.filter(c => c.severity === "P2").length;
+
+    const fmVerified = (DATA.failureModes || []).filter(f => f.evidenceLevel === "verified").length;
+    const fmTotal = (DATA.failureModes || []).length;
+    const totalProdCallers = (DATA.impactAnalysis || []).reduce((s, im) => s + ((im.callSites || {}).prodCount || 0), 0);
+    const needDec = countHumanDecisionsPending();
+
+    const sfTitle = sf.found
+      ? `🔒 ${sf.passed} / ${sf.total} 通过`
+      : `🤖 ${gates.tests || "未发现 XML"}`;
+    const sfSub = sf.found
+      ? `Surefire 实测 · ${sf.totalTimeSec}s · 失败 ${sf.failures}`
+      : `编译：${gates.compile || "✅"}（未检测到 surefire-reports）`;
 
     let html = `
       <div class="kpi-grid">
         <div class="kpi">
-          <div class="kpi-label">编译 / 单测门禁</div>
-          <div class="kpi-val">${esc(gates.tests || "已执行")}</div>
-          <div class="kpi-sub">编译：${esc(gates.compile || "✅")} · 静态：${esc(gates.staticAnalysis || "—")}</div>
+          <div class="kpi-label">单元测试实证门禁</div>
+          <div class="kpi-val">${esc(sfTitle)}</div>
+          <div class="kpi-sub">${esc(sfSub)}</div>
         </div>
-        <div class="kpi clickable" data-scroll-card="findingsIndexCard">
-          <div class="kpi-label">AI 审查发现（点击查看）</div>
-          <div class="kpi-val">P0:${p0} · P1:${p1} · P2:${p2}</div>
-          <div class="kpi-sub">去 AI 味审计：${esc(m.slopAudit || "通过")}</div>
-        </div>
-        <div class="kpi clickable" data-scroll-card="failureModesCard">
-          <div class="kpi-label">失败模式防御（点击查看）</div>
-          <div class="kpi-val">${fmOk} / ${DATA.failureModes.length} 项已覆盖</div>
-          <div class="kpi-sub">并发 / 越权 / 回滚 / 脏数据兜底</div>
+        <div class="kpi clickable" data-scroll-card="actionInboxCard">
+          <div class="kpi-label">需要你决定的事（点击查看）</div>
+          <div class="kpi-val">${needDec} 项待确认</div>
+          <div class="kpi-sub">发现:${activeAis.length} · 隐式决策:${(DATA.implicitDecisions || []).length} · 行为变化:${(DATA.behaviorChanges || []).length}</div>
         </div>
         <div class="kpi clickable" data-scroll-card="impactCard">
           <div class="kpi-label">存量影响面（点击查看）</div>
-          <div class="kpi-val">${DATA.impactAnalysis.length} 处存量关联</div>
-          <div class="kpi-sub">规范合规：${rulePass}/${DATA.ruleLedger.length}${ruleFail ? '（违规 ' + ruleFail + '）' : ''}</div>
+          <div class="kpi-val">${(DATA.impactAnalysis || []).length} 处组件</div>
+          <div class="kpi-sub">🔒 git grep 查到生产调用点 ${totalProdCallers} 处</div>
         </div>
-      </div>
-
-      <div class="card">
-        <h2>1. 一页评审摘要</h2>
-        <p style="margin:0 0 8px;">${esc(m.summary || "暂无摘要")}</p>
-        ${m.loopHistory ? '<div class="meta-sub">自动回环记录：' + esc(m.loopHistory) + '</div>' : ''}
+        <div class="kpi clickable" data-scroll-card="failureModesCard">
+          <div class="kpi-label">失败模式防御（点击查看）</div>
+          <div class="kpi-val">🔒 ${fmVerified} / ${fmTotal} 实测</div>
+          <div class="kpi-sub">${fmTotal - fmVerified > 0 ? (fmTotal - fmVerified) + ' 项需关注或待 /verify' : '全部单测实跑覆盖'}</div>
+        </div>
       </div>
     `;
 
-    // 2. 失败模式表（老 Reviewer 视角：出问题会怎样）
-    html += '<div class="card" id="failureModesCard"><h2>2. 失败模式表（出问题会怎样？）</h2>';
-    if (!DATA.failureModes.length) {
-      html += '<div class="empty-tip">未提供失败模式分析。</div>';
-    } else {
-      html += '<table><thead><tr><th style="width:180px;">故障 / 异常场景</th><th>预期系统行为（状态码 / 回滚 / 副作用）</th><th style="width:270px;">保障机制与证据</th><th style="width:92px;">状态</th></tr></thead><tbody>';
-      for (const fm of DATA.failureModes) {
-        const evLoc = fm.file
-          ? `<a class="loc-link" data-jump-file="${esc(fm.file)}" data-jump-line="${fm.line || 0}">${esc(fm.file.split("/").slice(-1)[0])}${fm.line ? ":L" + fm.line : ""}</a> `
-          : "";
-        html += `<tr>
-          <td><strong>${esc(fm.scenario)}</strong></td>
-          <td>${esc(fm.expected)}</td>
-          <td>${evLoc}${esc(fm.evidence)}</td>
-          <td>${esc(fm.status)}</td>
-        </tr>`;
-      }
-      html += '</tbody></table>';
-    }
-    html += '</div>';
-
-    // 3. AI 审查发现索引
-    const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+    // Card 1: 结论 + 需要你决定的事
     const fFilter = STATE.findingFilter || "ALL";
     const filteredAis = fFilter === "ALL" ? activeAis : activeAis.filter(c => c.severity === fFilter);
     html += `
-      <div class="card" id="findingsIndexCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <h2 style="margin:0;">3. AI 审查发现索引（Findings Index）</h2>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-sm ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
-            <button class="btn btn-sm ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>
-            <button class="btn btn-sm ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>
-            <button class="btn btn-sm ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>
-          </div>
+      <div class="card" id="actionInboxCard">
+        <h2>1. 结论与需要你决定的事（Action Required）</h2>
+        <p style="margin:0 0 6px;">${esc(m.summary || "暂无摘要")}</p>
+        <div class="meta-sub" style="margin-bottom:10px;">
+          去 AI 味：${esc(m.slopAudit || "通过")}
+          ${m.loopHistory ? ' ｜ 回环记录：' + esc(m.loopHistory) : ''}
+          ${m.brokenAnchorsCount ? ' ｜ <span style="color:var(--red);font-weight:700;">⚠️ 脚本检测到 ' + m.brokenAnchorsCount + ' 处行号锚点异常</span>' : ''}
         </div>
     `;
-    if (!activeAis.length) {
-      html += '<div class="empty-tip">本轮评审未发现未决问题（P0=0 / P1=0 / P2=0）。</div>';
-    } else if (!filteredAis.length) {
-      html += `<div class="empty-tip">当前筛选条件（${esc(fFilter)}）下无发现项。</div>`;
+
+    // 1.1 未决 AI 发现
+    html += `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">
+        <h3 style="margin:0;">1.1 未决 AI 审查发现（${activeAis.length}）</h3>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="btn btn-xs ${fFilter === "ALL" ? "btn-primary" : ""}" data-ff="ALL">全部 (${activeAis.length})</button>
+          <button class="btn btn-xs ${fFilter === "P0" ? "btn-primary" : ""}" data-ff="P0">P0 (${p0})</button>
+          <button class="btn btn-xs ${fFilter === "P1" ? "btn-primary" : ""}" data-ff="P1">P1 (${p1})</button>
+          <button class="btn btn-xs ${fFilter === "P2" ? "btn-primary" : ""}" data-ff="P2">P2 (${p2})</button>
+        </div>
+      </div>
+    `;
+    if (!filteredAis.length) {
+      html += '<div class="empty-tip">当前筛选下无未决发现项。</div>';
     } else {
-      html += '<table><thead><tr><th style="width:86px;">级别</th><th style="width:230px;">位置 / 所属分组</th><th>问题与建议</th><th style="width:84px;">状态</th><th style="width:162px;">快捷操作</th></tr></thead><tbody>';
+      html += '<table style="margin-top:6px;"><thead><tr><th style="width:86px;">级别</th><th style="width:210px;">位置 / 所属分组</th><th>问题与建议</th><th style="width:76px;">状态</th><th style="width:154px;">操作</th></tr></thead><tbody>';
       for (const c of filteredAis) {
         const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
-        const stBadge = dec.status === "accepted"
-          ? '<span class="badge b-pass">已采纳</span>'
-          : dec.status === "rejected"
-            ? '<span class="badge b-muted">已忽略</span>'
-            : '<span class="badge b-warn">待决定</span>';
+        const stBadge = dec.status === "accepted" ? '<span class="badge b-pass">已采纳</span>'
+          : dec.status === "rejected" ? '<span class="badge b-muted">已忽略</span>'
+          : '<span class="badge b-warn">待决定</span>';
         const gid = resolveCommentGroupId(c.file, c.line);
         const shortFile = c.file.split("/").slice(-1)[0] || c.file;
         html += `<tr>
           <td>${sevBadge(c.severity)}</td>
           <td>
-            <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}" title="${esc(c.file)}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a>
+            <a class="loc-link" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">${esc(shortFile)}${c.line ? ":L" + c.line : ""}</a> ${locWarnBadge(c.locStatus)}
             <div class="meta-sub" style="margin-top:3px;">${esc(groupDisplayTitle(gid))}</div>
           </td>
           <td>
-            <div><strong>${esc(c.title)}</strong> ${c.ruleRef ? '<span class="badge b-muted" style="font-size:11px;">' + esc(c.ruleRef) + '</span>' : ''}</div>
+            <div><strong>${esc(c.title)}</strong> ${c.ruleRef ? '<span class="badge b-muted" style="font-size:10.5px;">' + esc(c.ruleRef) + '</span>' : ''}</div>
             <div style="color:var(--muted);font-size:12px;margin-top:3px;">${esc(c.reason)}</div>
           </td>
           <td>${stBadge}</td>
           <td>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn btn-sm ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">采纳</button>
-              <button class="btn btn-sm" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
-              <button class="btn btn-sm" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">跳转</button>
+              <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ov-ai-act="accept" data-ai-id="${esc(c.id)}">采纳</button>
+              <button class="btn btn-xs" data-ov-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
+              <button class="btn btn-xs" data-jump-file="${esc(c.file)}" data-jump-line="${c.line || 0}">跳转</button>
             </div>
           </td>
         </tr>`;
       }
       html += '</tbody></table>';
     }
+
+    if (fixedAis.length) {
+      html += `
+        <details class="fold-card" style="margin-top:10px;">
+          <summary>✅ 前序回环已修复的问题（${fixedAis.length} 项 — 点开抽查修复是否彻底）</summary>
+          <div class="fold-body">
+            <table><thead><tr><th style="width:90px;">原级别</th><th style="width:200px;">修复位置</th><th>原问题与核销说明</th></tr></thead><tbody>
+              ${fixedAis.map(fc => {
+                const sfName = (fc.file || "").split("/").slice(-1)[0] || fc.file;
+                return `<tr>
+                  <td>${sevBadge(fc.severity)} <span class="badge b-pass">R${fc.fixedInRound || 1}已修</span></td>
+                  <td><a class="loc-link" data-jump-file="${esc(fc.file)}" data-jump-line="${fc.line || 0}">${esc(sfName)}${fc.line ? ":L" + fc.line : ""}</a></td>
+                  <td><strong>${esc(fc.id)} — ${esc(fc.title)}</strong><div class="meta-sub" style="margin-top:3px;">${esc(fc.fixNote || fc.suggestion)}</div></td>
+                </tr>`;
+              }).join("")}
+            </tbody></table>
+          </div>
+        </details>
+      `;
+    }
+
+    // 1.2 Coder 隐式实现决策
+    const impDecs = DATA.implicitDecisions || [];
+    if (impDecs.length) {
+      html += `<h3>1.2 Coder 实现期隐式决策（${impDecs.length} 项 — Spec 未写死，AI 自行拍板）</h3>`;
+      for (const d of impDecs) {
+        const sfName = (d.file || "").split("/").slice(-1)[0] || d.file;
+        html += `
+          <div class="imp-card">
+            <div class="imp-card-head">
+              <div>
+                <span class="badge b-purple">${esc(d.id)}</span>
+                <strong style="margin-left:4px;">${esc(d.decision)}</strong>
+                ${d.file ? ` <a class="loc-link" data-jump-file="${esc(d.file)}" data-jump-line="${d.line || 0}">${esc(sfName)}${d.line ? ":L" + d.line : ""}</a>` : ''}
+                ${locWarnBadge(d.locStatus)}
+              </div>
+              <button class="btn btn-xs" data-imp-challenge="${esc(d.id)}" data-file="${esc(d.file)}" data-line="${d.line || 0}" data-title="${esc(d.decision)}" data-alt="${esc(d.alternatives || '')}">要求改用备选 / 提意见</button>
+            </div>
+            <div class="imp-meta"><strong>AI 理由：</strong>${esc(d.why)}</div>
+            ${d.alternatives ? `<div class="imp-meta"><strong>备选方案：</strong>${esc(d.alternatives)}</div>` : ''}
+          </div>
+        `;
+      }
+    }
+
+    // 1.3 存量行为变化确认
+    const bcs = DATA.behaviorChanges || [];
+    if (bcs.length) {
+      html += `<h3>1.3 存量行为变化确认（Before → After）</h3>`;
+      html += '<table><thead><tr><th style="width:68px;">编号</th><th style="width:160px;">场景</th><th>改造前</th><th>改造后</th><th style="width:130px;">影响对象</th><th style="width:90px;">确认</th></tr></thead><tbody>';
+      for (const b of bcs) {
+        const acked = !!STATE.ackBehaviors[b.id];
+        const sfName = (b.file || "").split("/").slice(-1)[0] || "";
+        html += `<tr class="${b.needsAck && !acked ? "row-warn" : ""}">
+          <td><strong>${esc(b.id)}</strong></td>
+          <td>${esc(b.scenario)}${sfName ? `<div><a class="loc-link" data-jump-file="${esc(b.file)}" data-jump-line="${b.line || 0}">${esc(sfName)}:L${b.line || 0}</a></div>` : ''}</td>
+          <td>${esc(b.before)}</td>
+          <td>${esc(b.after)}</td>
+          <td>${esc(b.who)}</td>
+          <td>
+            <label style="cursor:pointer;font-size:12px;display:inline-flex;align-items:center;gap:4px;">
+              <input type="checkbox" data-ack-bc="${esc(b.id)}" ${acked ? "checked" : ""} /> ${acked ? "已确认" : "待确认"}
+            </label>
+          </td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+    }
+
+    // 1.4 重点复核清单
+    if ((DATA.focusPoints || []).length) {
+      html += `<h3>1.4 重点人工复核清单（Focus Points）</h3><ol class="focus-list">`;
+      for (const fp of DATA.focusPoints) {
+        const sfName = (fp.file || "").split("/").slice(-1)[0] || "";
+        html += `<li>${sfName ? `<a class="loc-link" data-jump-file="${esc(fp.file)}" data-jump-line="${fp.line || 0}">${esc(sfName)}${fp.line ? ":L" + fp.line : ""}</a> ` : ''}${locWarnBadge(fp.locStatus)}<strong>${esc(fp.topic || "")}</strong>：${esc(fp.reason || "")}</li>`;
+      }
+      html += '</ol>';
+    }
     html += '</div>';
 
-    // 4. 存量影响面与回归涟漪（Blast Radius）
-    html += '<div class="card" id="impactCard"><h2>4. 存量影响面与回归涟漪（Blast Radius）</h2>';
-    if (!DATA.impactAnalysis.length) {
+    // Card 2: 变更全景调用图
+    html += `<div class="card" id="archCard"><h2>2. 变更全景调用图（点击节点进入对应导读步骤）</h2>${renderArchitectureSvg()}</div>`;
+
+    // Card 3: 存量影响面（带 git grep 真实调用点）
+    html += '<div class="card" id="impactCard"><h2>3. 存量影响面与回归涟漪（Blast Radius · 脚本 git grep 实查）</h2>';
+    if (!(DATA.impactAnalysis || []).length) {
       html += '<div class="empty-tip">本次改动未触及既有共享契约或存量核心方法（纯增量改动）。</div>';
     } else {
-      html += '<table><thead><tr><th style="width:220px;">被改动存量组件</th><th>波及的现有调用方 / 业务链路</th><th style="width:130px;">向后兼容性</th><th style="width:170px;">回归验证状态</th></tr></thead><tbody>';
+      html += '<table><thead><tr><th style="width:230px;">被改动存量组件</th><th>全仓真实调用点（git grep）与业务链路</th><th style="width:170px;">向后兼容性</th><th style="width:170px;">回归验证</th></tr></thead><tbody>';
       for (const im of DATA.impactAnalysis) {
+        const cs = im.callSites || { prodCount: 0, testCount: 0, prod: [], tests: [] };
         const loc = im.file
           ? `<a class="loc-link" data-jump-file="${esc(im.file)}" data-jump-line="${im.line || 0}">${esc(im.component || im.file.split("/").slice(-1)[0])}${im.line ? ":L" + im.line : ""}</a>`
           : `<strong>${esc(im.component)}</strong>`;
-        html += `<tr>
-          <td>${loc}<div style="margin-top:4px;">${riskBadge(im.risk)}</div></td>
-          <td>${esc(im.affectedCallers)}</td>
+        let grepHtml = "";
+        if (cs.symbol) {
+          const prodRows = (cs.prod || []).map(h => {
+            const sfn = h.file.split("/").slice(-1)[0];
+            const link = h.inDiff
+              ? `<a class="loc-link" data-jump-file="${esc(h.file)}" data-jump-line="${h.line}">${esc(sfn)}:L${h.line}</a>`
+              : `<span style="color:var(--text);font-weight:600;">${esc(sfn)}:L${h.line}</span>`;
+            return `<div class="callsite-row"><span style="flex-shrink:0;">${link}</span><span class="callsite-code" title="${esc(h.file + ':' + h.line + ' ' + h.text)}">${esc(h.text)}</span></div>`;
+          }).join("");
+          const testRows = (cs.tests || []).slice(0, 10).map(h => {
+            const sfn = h.file.split("/").slice(-1)[0];
+            return `<div class="callsite-row"><span style="flex-shrink:0;color:var(--green);">${esc(sfn)}:L${h.line}</span><span class="callsite-code">${esc(h.text)}</span></div>`;
+          }).join("");
+          grepHtml = `
+            <details class="inline-det">
+              <summary>🔒 脚本查到 <code>${esc(cs.symbol)}</code>：生产 ${cs.prodCount} 处 / 测试 ${cs.testCount} 处（点击展开代码行）</summary>
+              <div class="callsite-list">
+                ${prodRows || '<div class="meta-sub">生产代码无其他引用</div>'}
+                ${testRows ? '<div class="meta-sub" style="margin-top:4px;font-weight:700;">— 测试引用（前10条）—</div>' + testRows : ''}
+              </div>
+            </details>
+          `;
+        }
+        html += `<tr class="${im.risk === "high" ? "row-warn" : ""}">
+          <td>${loc} ${locWarnBadge(im.locStatus)}<div style="margin-top:4px;">${riskBadge(im.risk)}</div></td>
+          <td><div>${esc(im.affectedCallers)}</div>${grepHtml}</td>
           <td>${esc(im.compatibility)}</td>
           <td>${esc(im.regressionCheck)}</td>
         </tr>`;
@@ -1678,64 +3436,77 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     html += '</div>';
 
-    // 5. Focus Points
-    html += '<div class="card"><h2>5. 重点人工复核清单（Focus Points）</h2>';
-    if (!DATA.focusPoints.length) {
-      html += '<div class="empty-tip">暂无额外高风险人工核查点。</div>';
+    // Card 4: 失败模式防御表（未核验/待 /verify 排在最前面突出显示）
+    const sortedFms = [...(DATA.failureModes || [])].sort((a, b) => {
+      const rank = { broken: 0, claimed: 1, partial: 2, static: 3, verified: 4 };
+      return (rank[a.evidenceLevel] ?? 3) - (rank[b.evidenceLevel] ?? 3);
+    });
+    html += '<div class="card" id="failureModesCard"><h2>4. 失败模式防御表（出问题会怎样？· 未实测项置顶）</h2>';
+    if (!sortedFms.length) {
+      html += '<div class="empty-tip">未提供失败模式分析。</div>';
     } else {
-      html += '<ol class="focus-list">';
-      for (const fp of DATA.focusPoints) {
-        const locHtml = fp.file
-          ? `<a class="loc-link" data-jump-file="${esc(fp.file)}" data-jump-line="${fp.line || 0}">${esc(fp.file.split("/").slice(-1)[0])}${fp.line ? ":L" + fp.line : ""}</a> `
+      html += '<table><thead><tr><th style="width:190px;">故障 / 异常场景</th><th>预期系统行为</th><th style="width:270px;">保障机制与锚点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>';
+      for (const fm of sortedFms) {
+        const evLoc = fm.file
+          ? `<a class="loc-link" data-jump-file="${esc(fm.file)}" data-jump-line="${fm.line || 0}">${esc(fm.file.split("/").slice(-1)[0])}${fm.line ? ":L" + fm.line : ""}</a> `
           : "";
-        html += `<li>${locHtml}<strong>${esc(fp.topic || "")}</strong>：${esc(fp.reason || "")}</li>`;
-      }
-      html += '</ol>';
-    }
-    html += '</div>';
-
-    // 6. Spec AC Matrix
-    html += '<div class="card"><h2>6. Spec 验收标准达成矩阵</h2>';
-    if (!DATA.acMatrix.length) {
-      html += '<div class="empty-tip">未提供 AC 矩阵。</div>';
-    } else {
-      html += '<table><thead><tr><th>AC</th><th>验收标准</th><th>实现落点</th><th>验证单测</th><th>状态</th></tr></thead><tbody>';
-      for (const ac of DATA.acMatrix) {
-        html += `<tr>
-          <td><strong>${esc(ac.id)}</strong></td>
-          <td>${esc(ac.summary)}</td>
-          <td style="font-family:var(--font-mono);font-size:12px;">${esc(ac.impl)}</td>
-          <td style="font-family:var(--font-mono);font-size:12px;">${esc(ac.test)}</td>
-          <td>${esc(ac.status)}</td>
+        const rowCls = fm.evidenceLevel === "broken" ? "row-danger" : (fm.evidenceLevel === "claimed" || fm.evidenceLevel === "partial") ? "row-warn" : "";
+        html += `<tr class="${rowCls}">
+          <td><strong>${esc(fm.scenario)}</strong></td>
+          <td>${esc(fm.expected)}</td>
+          <td>${evLoc}${esc(fm.evidence)}</td>
+          <td>${evidenceBadge(fm.evidenceLevel, fm.evidenceLabel)}</td>
         </tr>`;
       }
       html += '</tbody></table>';
     }
     html += '</div>';
 
-    // 7. Rule Compliance Ledger
-    html += '<div class="card"><h2>7. 团队规范合规核对表</h2>';
-    if (DATA.ruleSources.length) {
-      html += '<div class="meta-sub" style="margin-bottom:8px;">已加载规范源：' + esc(DATA.ruleSources.join(" · ")) + '</div>';
-    }
-    if (!DATA.ruleLedger.length) {
-      html += '<div class="empty-tip">本次变更未命中额外团队红线规则。</div>';
-    } else {
-      html += '<table><thead><tr><th>规则</th><th>来源</th><th>级别</th><th>核验状态</th><th>证据 / 违规位置</th></tr></thead><tbody>';
-      for (const r of DATA.ruleLedger) {
-        const ev = r.file
-          ? `<a class="loc-link" data-jump-file="${esc(r.file)}" data-jump-line="${r.line || 0}">${esc(r.file.split("/").slice(-1)[0])}${r.line ? ":L" + r.line : ""}</a> ${esc(r.evidence || "")}`
-          : esc(r.evidence || "");
+    // Card 5: 设计决策落地核对
+    if ((DATA.decisions || []).length) {
+      html += '<div class="card" id="decisionsCard"><h2>5. 设计决策落地核对（design.md D-n → 代码 → 测试）</h2>';
+      html += '<table><thead><tr><th style="width:220px;">决策编号与标题</th><th>设计选择</th><th style="width:210px;">代码落点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>';
+      for (const d of DATA.decisions) {
+        const implLinks = (d.impl || []).map(x =>
+          `<a class="loc-link" data-jump-file="${esc(x.file)}" data-jump-line="${x.line || 0}">${esc(x.label || x.file.split("/").slice(-1)[0])}</a>`
+        ).join("<br/>") || "—";
         html += `<tr>
-          <td><strong>${esc(r.id)}</strong> ${esc(r.summary || "")}</td>
-          <td style="font-family:var(--font-mono);font-size:12px;">${esc(r.source)}</td>
-          <td>${sevBadge(r.severity || "P2")}</td>
-          <td>${esc(r.status)}</td>
-          <td>${ev}</td>
+          <td><span class="badge b-info">${esc(d.id)}</span> <strong>${esc(d.title)}</strong></td>
+          <td>${esc(d.choice)}</td>
+          <td>${implLinks}</td>
+          <td>${evidenceBadge(d.evidenceLevel, d.evidenceLabel)}</td>
         </tr>`;
       }
-      html += '</tbody></table>';
+      html += '</tbody></table></div>';
     }
+
+    // Card 6: AC 矩阵与规范台账（异常项露出，全绿项默认折叠）
+    const acAll = DATA.acMatrix || [];
+    const acAttention = acAll.filter(a => a.evidenceLevel !== "verified" || !String(a.status).includes("✅") || String(a.status).includes("⚠️"));
+    const acGreen = acAll.filter(a => !acAttention.includes(a));
+    const ruleAll = DATA.ruleLedger || [];
+    const ruleFail = ruleAll.filter(r => String(r.status || "").includes("违规") || String(r.status || "").includes("❌") || r.locStatus === "line_oob");
+    const rulePass = ruleAll.filter(r => !ruleFail.includes(r));
+
+    html += '<div class="card" id="complianceCard"><h2>6. AC 验收矩阵与团队规范合规台账（全绿项默认折叠）</h2>';
+    if (acAttention.length) {
+      html += `<h3>⚠️ 需关注的 AC（${acAttention.length} / ${acAll.length}）</h3>`;
+      html += renderAcTable(acAttention);
+    }
+    if (ruleFail.length) {
+      html += `<h3>❌ 违规或异常的团队规范（${ruleFail.length} / ${ruleAll.length}）</h3>`;
+      html += renderRuleTable(ruleFail);
+    }
+    html += `
+      <details class="fold-card">
+        <summary>✅ 已实测通过的 AC（${acGreen.length} / ${acAll.length} 条）— 点击展开全部</summary>
+        <div class="fold-body">${acGreen.length ? renderAcTable(acGreen) : '<div class="empty-tip">无</div>'}</div>
+      </details>
+      <details class="fold-card">
+        <summary>✅ 合规的团队规范（${rulePass.length} / ${ruleAll.length} 条 ｜ 规范源：${esc((DATA.ruleSources || []).join(" · ") || "—")}）— 点击展开全部</summary>
+        <div class="fold-body">${rulePass.length ? renderRuleTable(rulePass) : '<div class="empty-tip">无</div>'}</div>
+      </details>
+    `;
     html += '</div>';
 
     const main = document.getElementById("mainArea");
@@ -1767,9 +3538,88 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         renderAll();
       });
     });
+    main.querySelectorAll("[data-ack-bc]").forEach(chk => {
+      chk.addEventListener("change", () => {
+        STATE.ackBehaviors[chk.getAttribute("data-ack-bc")] = chk.checked;
+        saveState();
+        renderAll();
+      });
+    });
+    main.querySelectorAll("[data-imp-challenge]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-imp-challenge");
+        const file = btn.getAttribute("data-file") || "";
+        const line = Number(btn.getAttribute("data-line") || 0);
+        const title = btn.getAttribute("data-title") || "";
+        const alt = btn.getAttribute("data-alt") || "";
+        const defVal = alt ? `针对隐式决策 ${id}（${title}），建议改为：${alt}` : `请调整隐式决策 ${id}（${title}）：`;
+        const val = prompt("输入对该隐式决策的修改要求（将加入 AI 修改指令篮）：", defVal);
+        if (!val || !val.trim()) return;
+        STATE.humanComments.push({
+          id: "H-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          file: file || "impl-summary.md",
+          line: line || 1,
+          snippet: `[隐式决策 ${id}] ${title}`.slice(0, 120),
+          kind: "FIX",
+          text: val.trim()
+        });
+        saveState();
+        renderAll();
+        toast("已加入 AI 修改指令篮");
+      });
+    });
   }
 
+  function renderAcTable(list) {
+    return `<table><thead><tr><th style="width:68px;">AC</th><th style="width:64px;">决策</th><th>验收标准</th><th style="width:210px;">实现落点</th><th style="width:185px;">实证级别</th></tr></thead><tbody>` +
+      list.map(ac => {
+        const loc = ac.file
+          ? `<a class="loc-link" data-jump-file="${esc(ac.file)}" data-jump-line="${ac.line || 0}">${esc(ac.impl || ac.file.split("/").slice(-1)[0])}</a>`
+          : `<span style="font-family:var(--font-mono);font-size:12px;">${esc(ac.impl)}</span>`;
+        return `<tr class="${ac.evidenceLevel !== "verified" ? "row-warn" : ""}">
+          <td><strong>${esc(ac.id)}</strong></td>
+          <td>${ac.decisionRef ? '<span class="badge b-muted">' + esc(ac.decisionRef) + '</span>' : '—'}</td>
+          <td>${esc(ac.summary)}<div class="meta-sub" style="margin-top:2px;">${esc(ac.test || "")}</div></td>
+          <td>${loc}</td>
+          <td>${evidenceBadge(ac.evidenceLevel, ac.evidenceLabel)}</td>
+        </tr>`;
+      }).join("") + '</tbody></table>';
+  }
+
+  function renderRuleTable(list) {
+    return `<table><thead><tr><th style="width:230px;">规则</th><th style="width:120px;">来源</th><th style="width:80px;">级别</th><th style="width:110px;">核验状态</th><th>证据</th></tr></thead><tbody>` +
+      list.map(r => {
+        const ev = r.file
+          ? `<a class="loc-link" data-jump-file="${esc(r.file)}" data-jump-line="${r.line || 0}">${esc(r.file.split("/").slice(-1)[0])}${r.line ? ":L" + r.line : ""}</a> ${locWarnBadge(r.locStatus)} ${esc(r.evidence || "")}`
+          : esc(r.evidence || "");
+        return `<tr>
+          <td><strong>${esc(r.id)}</strong> ${esc(r.summary || "")}</td>
+          <td style="font-family:var(--font-mono);font-size:12px;">${esc(r.source)}</td>
+          <td>${sevBadge(r.severity || "P2")}</td>
+          <td>${esc(r.status)}</td>
+          <td>${ev}</td>
+        </tr>`;
+      }).join("") + '</tbody></table>';
+  }
+
+  // -------------------------------------------------------------------------
+  // 行内评论、Diff 渲染、完整方法视图与上下文展开
+  // -------------------------------------------------------------------------
   function renderSingleAiCard(c) {
+    if (c.fixedInLoop) {
+      return `
+        <div class="ai-card fixed">
+          <div class="card-head">
+            <div>
+              <span class="badge b-pass">✅ 第 ${c.fixedInRound || 1} 轮已修复</span>
+              ${sevBadge(c.severity)}
+              <strong style="margin-left:4px;">${esc(c.id)} — ${esc(c.title)}</strong>
+            </div>
+          </div>
+          <div class="card-body">${esc(c.fixNote || c.reason)}</div>
+        </div>
+      `;
+    }
     const dec = STATE.aiDecisions[c.id] || { status: "pending", note: "" };
     const statusLabel = dec.status === "accepted" ? "✅ 已采纳（将发给 AI 修复）"
       : dec.status === "rejected" ? "🚫 已忽略" : "待你决定";
@@ -1787,9 +3637,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         ${c.suggestion ? '<div class="card-body" style="color:var(--muted);"><strong>建议改法：</strong>' + esc(c.suggestion) + '</div>' : ''}
         ${dec.note ? '<div class="card-body" style="color:var(--accent);"><strong>你的补充说明：</strong>' + esc(dec.note) + '</div>' : ''}
         <div class="card-actions">
-          <button class="btn btn-sm ${dec.status === "accepted" ? "btn-success" : ""}" data-ai-act="accept" data-ai-id="${esc(c.id)}">采纳让 AI 改</button>
-          <button class="btn btn-sm" data-ai-act="note" data-ai-id="${esc(c.id)}">补充说明</button>
-          <button class="btn btn-sm" data-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
+          <button class="btn btn-xs ${dec.status === "accepted" ? "btn-success" : ""}" data-ai-act="accept" data-ai-id="${esc(c.id)}">采纳让 AI 改</button>
+          <button class="btn btn-xs" data-ai-act="note" data-ai-id="${esc(c.id)}">补充说明</button>
+          <button class="btn btn-xs" data-ai-act="reject" data-ai-id="${esc(c.id)}">忽略</button>
         </div>
       </div>
     `;
@@ -1799,17 +3649,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const ais = DATA.aiComments.filter(c => c.file === filePath && c.line === lineNum);
     const humans = STATE.humanComments.filter(c => c.file === filePath && c.line === lineNum);
     if (!ais.length && !humans.length) return "";
-
     let out = ais.map(renderSingleAiCard).join("");
     for (const h of humans) {
       out += `
         <div class="human-card">
           <div class="card-head">
-            <div>
-              <span class="badge b-info">人工批注 · ${esc(h.kind)}</span>
-              <span class="meta-sub" style="margin-left:6px;">L${h.line}</span>
-            </div>
-            <button class="btn btn-sm btn-danger" data-del-human="${esc(h.id)}">删除</button>
+            <div><span class="badge b-info">人工批注 · ${esc(h.kind)}</span><span class="meta-sub" style="margin-left:6px;">L${h.line}</span></div>
+            <button class="btn btn-xs btn-danger" data-del-human="${esc(h.id)}">删除</button>
           </div>
           <div class="card-body">${esc(h.text)}</div>
         </div>
@@ -1818,90 +3664,229 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     return out;
   }
 
-  function renderHunkHeaderRow(hunk, colspan) {
-    const sym = hunk.symbol ? `<span class="hunk-sym">${esc(hunk.symbol)}</span>` : "";
-    return `<tr class="hunk-row"><td colspan="${colspan}">${sym}${esc(hunk.header)} <span style="float:right;">Hunk #${hunk.id}</span></td></tr>`;
-  }
+  function buildEffectiveLinesForHunk(hunk) {
+    const f = fileByPath[hunk.file];
+    const fullLines = (f && f.newLines) ? f.newLines : [];
+    const isFullMethod = !!STATE.fullMethodHunks[hunk.id] && hunk.methodRange && fullLines.length > 0;
 
-  function renderUnifiedHunk(hunk) {
-    let rows = renderHunkHeaderRow(hunk, 4);
-    for (const ln of hunk.lines) {
-      const sign = ln.type === "add" ? "+" : ln.type === "del" ? "-" : " ";
-      const anchorLine = ln.newLine != null ? ln.newLine : (ln.oldLine || 0);
-      const canComment = ln.newLine != null;
-      const plusBtn = canComment
-        ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${ln.newLine}" data-snippet="${esc(ln.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
-        : "";
-      rows += `
-        <tr class="diff-row ${ln.type}" data-file="${esc(hunk.file)}" data-line="${anchorLine}">
-          <td class="ln-col">${plusBtn}${ln.oldLine != null ? ln.oldLine : ""}</td>
-          <td class="ln-col">${ln.newLine != null ? ln.newLine : ""}</td>
-          <td class="sign-col">${sign}</td>
-          <td class="code-col">${highlightCode(ln.text)}</td>
-        </tr>
-      `;
-      if (canComment) {
-        const threadHtml = renderInlineThreads(hunk.file, ln.newLine);
-        if (threadHtml) {
-          rows += `<tr><td colspan="4" class="inline-thread-cell">${threadHtml}</td></tr>`;
+    if (isFullMethod) {
+      const [mStart, mEnd] = hunk.methodRange;
+      // 收集同文件内落在本方法区间的所有 diff 变更
+      const addLines = new Map();
+      const delBeforeNew = new Map();
+      const trailingDels = [];
+      for (const fh of (f.hunks || [])) {
+        let pendingDels = [];
+        for (const ln of (fh.lines || [])) {
+          if (ln.type === "del") {
+            pendingDels.push(ln);
+          } else {
+            if (pendingDels.length && ln.newLine >= mStart && ln.newLine <= mEnd) {
+              delBeforeNew.set(ln.newLine, (delBeforeNew.get(ln.newLine) || []).concat(pendingDels));
+            }
+            pendingDels = [];
+            if (ln.type === "add" && ln.newLine >= mStart && ln.newLine <= mEnd) {
+              addLines.set(ln.newLine, ln);
+            }
+          }
         }
-        rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${ln.newLine}" style="display:none;"><td colspan="4" class="inline-thread-cell"></td></tr>`;
+        if (pendingDels.length) {
+          const hEnd = fh.newStart + Math.max(fh.newCount - 1, 0);
+          if (hEnd >= mStart && fh.newStart <= mEnd) trailingDels.push(...pendingDels);
+        }
       }
+      const out = [];
+      for (let lnNo = mStart; lnNo <= Math.min(mEnd, fullLines.length); lnNo++) {
+        if (delBeforeNew.has(lnNo)) {
+          for (const d of delBeforeNew.get(lnNo)) out.push(d);
+        }
+        if (addLines.has(lnNo)) {
+          out.push(addLines.get(lnNo));
+        } else {
+          out.push({ type: "ctx", oldLine: lnNo, newLine: lnNo, text: fullLines[lnNo - 1], extCtx: true });
+        }
+      }
+      for (const d of trailingDels) out.push(d);
+      return { lines: out, canExpandUp: false, canExpandDown: false, isFullMethod: true };
     }
-    return rows;
+
+    const exp = STATE.expandedContext[hunk.id] || { up: 0, down: 0 };
+    const baseLines = hunk.lines || [];
+    if (!fullLines.length) {
+      return { lines: baseLines, canExpandUp: false, canExpandDown: false, isFullMethod: false };
+    }
+    const firstNew = (baseLines.find(l => l.newLine != null) || {}).newLine || hunk.newStart || 1;
+    const lastNew = ([...baseLines].reverse().find(l => l.newLine != null) || {}).newLine || (hunk.newStart + hunk.newCount - 1);
+    const upStart = Math.max(1, firstNew - exp.up);
+    const downEnd = Math.min(fullLines.length, lastNew + exp.down);
+
+    const out = [];
+    for (let lnNo = upStart; lnNo < firstNew; lnNo++) {
+      out.push({ type: "ctx", oldLine: null, newLine: lnNo, text: fullLines[lnNo - 1], extCtx: true });
+    }
+    out.push(...baseLines);
+    for (let lnNo = lastNew + 1; lnNo <= downEnd; lnNo++) {
+      out.push({ type: "ctx", oldLine: null, newLine: lnNo, text: fullLines[lnNo - 1], extCtx: true });
+    }
+    return {
+      lines: out,
+      canExpandUp: upStart > 1,
+      canExpandDown: downEnd < fullLines.length,
+      isFullMethod: false,
+      upStart,
+      downEnd,
+      fileTotal: fullLines.length
+    };
   }
 
-  function renderSplitHunk(hunk) {
-    let rows = renderHunkHeaderRow(hunk, 6);
-    const list = hunk.lines;
-    let i = 0;
-    while (i < list.length) {
-      const cur = list[i];
-      if (cur.type === "ctx") {
-        const plusBtn = `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${cur.newLine}" data-snippet="${esc(cur.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`;
+  function renderHunkHeaderRow(hunk, colspan, isFullMethod) {
+    const f = fileByPath[hunk.file];
+    const hasFullMethod = !!(hunk.methodRange && f && f.newLines && f.newLines.length);
+    const isRead = !!STATE.readHunks[hunk.id];
+    const sym = hunk.symbol ? `<span class="hunk-sym">${esc(hunk.symbol)}</span>` : "";
+    const sfRec = hunk.symbol ? (DATA.testResults || {})[hunk.symbol] : null;
+    const sfTag = sfRec
+      ? `<span class="badge ${sfRec.status === "PASSED" ? "b-pass" : "b-block"}" style="font-size:10.5px;">🔒 ${sfRec.status} ${sfRec.timeMs}ms</span>`
+      : "";
+    const prevTag = hunk.changedSincePrev ? '<span class="badge b-warn" style="font-size:10.5px;">本轮新增</span>' : '';
+    const bpTag = hunk.isBoilerplate ? '<span class="badge b-muted" style="font-size:10.5px;">胶水</span>' : '';
+    const fullBtn = hasFullMethod
+      ? `<button class="btn btn-xs ${isFullMethod ? "btn-primary" : ""}" data-toggle-full-method="${hunk.id}" title="叠加 Diff 展开整个方法体（L${hunk.methodRange[0]}-L${hunk.methodRange[1]}）">${isFullMethod ? "收起为 Diff 片段" : "查看完整方法"}</button>`
+      : "";
+    const readBtn = `<button class="btn btn-xs ${isRead ? "btn-success" : ""}" data-toggle-read-hunk="${hunk.id}">${isRead ? "✓ 已读" : "标已读"}</button>`;
+    return `
+      <tr class="hunk-row ${isRead ? "hunk-read" : ""}" data-hunk-anchor="${hunk.id}">
+        <td colspan="${colspan}">
+          <div class="hunk-bar">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${sym}<span>${esc(hunk.header)}</span>${sfTag}${prevTag}${bpTag}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${fullBtn}${readBtn}
+              <span class="meta-sub">#${hunk.id}</span>
+            </div>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderHunkRows(hunk) {
+    const eff = buildEffectiveLinesForHunk(hunk);
+    const isSplit = STATE.viewMode === "split" && !eff.isFullMethod;
+    const colspan = isSplit ? 6 : 4;
+    let rows = renderHunkHeaderRow(hunk, colspan, eff.isFullMethod);
+
+    if (eff.canExpandUp) {
+      rows += `<tr class="expand-row"><td colspan="${colspan}" data-expand-ctx="${hunk.id}" data-dir="up">↑ 向上展开 20 行上下文（当前起始 L${eff.upStart}）</td></tr>`;
+    }
+
+    if (!isSplit) {
+      for (const ln of eff.lines) {
+        const sign = ln.type === "add" ? "+" : ln.type === "del" ? "-" : " ";
+        const anchorLine = ln.newLine != null ? ln.newLine : (ln.oldLine || 0);
+        const canComment = ln.newLine != null;
+        const plusBtn = canComment
+          ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${ln.newLine}" data-snippet="${esc(ln.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
+          : "";
+        const extCls = ln.extCtx ? " ext-ctx" : "";
         rows += `
-          <tr class="diff-row ctx" data-file="${esc(hunk.file)}" data-line="${cur.newLine}">
-            <td class="ln-col">${cur.oldLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
-            <td class="ln-col">${plusBtn}${cur.newLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
+          <tr class="diff-row ${ln.type}${extCls}" data-file="${esc(hunk.file)}" data-line="${anchorLine}">
+            <td class="ln-col">${plusBtn}${ln.oldLine != null ? ln.oldLine : ""}</td>
+            <td class="ln-col">${ln.newLine != null ? ln.newLine : ""}</td>
+            <td class="sign-col">${sign}</td>
+            <td class="code-col">${highlightCode(ln.text)}</td>
           </tr>
         `;
-        const th = renderInlineThreads(hunk.file, cur.newLine);
-        if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
-        rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${cur.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
-        i++;
-      } else {
-        const dels = [];
-        const adds = [];
-        while (i < list.length && list[i].type === "del") { dels.push(list[i]); i++; }
-        while (i < list.length && list[i].type === "add") { adds.push(list[i]); i++; }
-        const maxLen = Math.max(dels.length, adds.length);
-        for (let k = 0; k < maxLen; k++) {
-          const d = dels[k];
-          const a = adds[k];
-          const plusBtn = a
-            ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${a.newLine}" data-snippet="${esc(a.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
-            : "";
+        if (canComment) {
+          const th = renderInlineThreads(hunk.file, ln.newLine);
+          if (th) rows += `<tr><td colspan="4" class="inline-thread-cell">${th}</td></tr>`;
+          rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${ln.newLine}" style="display:none;"><td colspan="4" class="inline-thread-cell"></td></tr>`;
+        }
+      }
+    } else {
+      const list = eff.lines;
+      let i = 0;
+      while (i < list.length) {
+        const cur = list[i];
+        if (cur.type === "ctx") {
+          const plusBtn = `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${cur.newLine}" data-snippet="${esc(cur.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`;
           rows += `
-            <tr class="diff-row" data-file="${esc(hunk.file)}" data-line="${a ? a.newLine : (d ? d.oldLine : 0)}">
-              <td class="ln-col" style="${d ? "background:var(--red-num)" : ""}">${d ? d.oldLine : ""}</td>
-              <td class="sign-col" style="${d ? "background:var(--red-line)" : ""}">${d ? "-" : ""}</td>
-              <td class="code-col" style="${d ? "background:var(--red-line)" : ""}">${d ? highlightCode(d.text) : ""}</td>
-              <td class="ln-col" style="${a ? "background:var(--green-num)" : ""}">${plusBtn}${a ? a.newLine : ""}</td>
-              <td class="sign-col" style="${a ? "background:var(--green-line)" : ""}">${a ? "+" : ""}</td>
-              <td class="code-col" style="${a ? "background:var(--green-line)" : ""}">${a ? highlightCode(a.text) : ""}</td>
+            <tr class="diff-row ctx${cur.extCtx ? " ext-ctx" : ""}" data-file="${esc(hunk.file)}" data-line="${cur.newLine}">
+              <td class="ln-col">${cur.oldLine != null ? cur.oldLine : ""}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
+              <td class="ln-col">${plusBtn}${cur.newLine}</td><td class="sign-col"> </td><td class="code-col">${highlightCode(cur.text)}</td>
             </tr>
           `;
-          if (a) {
-            const th = renderInlineThreads(hunk.file, a.newLine);
-            if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
-            rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${a.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
+          const th = renderInlineThreads(hunk.file, cur.newLine);
+          if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
+          rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${cur.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
+          i++;
+        } else {
+          const dels = [], adds = [];
+          while (i < list.length && list[i].type === "del") { dels.push(list[i]); i++; }
+          while (i < list.length && list[i].type === "add") { adds.push(list[i]); i++; }
+          const maxLen = Math.max(dels.length, adds.length);
+          for (let k = 0; k < maxLen; k++) {
+            const d = dels[k], a = adds[k];
+            const plusBtn = a
+              ? `<button class="add-cmt-btn" data-open-editor="1" data-file="${esc(hunk.file)}" data-line="${a.newLine}" data-snippet="${esc(a.text.trim().slice(0, 120))}" title="在此行添加修改建议">+</button>`
+              : "";
+            rows += `
+              <tr class="diff-row" data-file="${esc(hunk.file)}" data-line="${a ? a.newLine : (d ? d.oldLine : 0)}">
+                <td class="ln-col" style="${d ? "background:var(--red-num)" : ""}">${d ? d.oldLine : ""}</td>
+                <td class="sign-col" style="${d ? "background:var(--red-line)" : ""}">${d ? "-" : ""}</td>
+                <td class="code-col" style="${d ? "background:var(--red-line)" : ""}">${d ? highlightCode(d.text) : ""}</td>
+                <td class="ln-col" style="${a ? "background:var(--green-num)" : ""}">${plusBtn}${a ? a.newLine : ""}</td>
+                <td class="sign-col" style="${a ? "background:var(--green-line)" : ""}">${a ? "+" : ""}</td>
+                <td class="code-col" style="${a ? "background:var(--green-line)" : ""}">${a ? highlightCode(a.text) : ""}</td>
+              </tr>
+            `;
+            if (a) {
+              const th = renderInlineThreads(hunk.file, a.newLine);
+              if (th) rows += `<tr><td colspan="6" class="inline-thread-cell">${th}</td></tr>`;
+              rows += `<tr class="editor-slot" data-slot-file="${esc(hunk.file)}" data-slot-line="${a.newLine}" style="display:none;"><td colspan="6" class="inline-thread-cell"></td></tr>`;
+            }
           }
         }
       }
     }
+
+    if (eff.canExpandDown) {
+      rows += `<tr class="expand-row"><td colspan="${colspan}" data-expand-ctx="${hunk.id}" data-dir="down">↓ 向下展开 20 行上下文（当前结束 L${eff.downEnd}/${eff.fileTotal}）</td></tr>`;
+    }
     return rows;
   }
 
+  function renderDiffTableForHunks(hunks) {
+    const anyFull = hunks.some(h => !!STATE.fullMethodHunks[h.id]);
+    const useSplit = STATE.viewMode === "split" && !anyFull;
+    const colgroup = useSplit
+      ? '<colgroup><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"></colgroup>'
+      : '<colgroup><col style="width:48px"><col style="width:48px"><col style="width:20px"><col></colgroup>';
+    return `
+      <div class="diff-wrap">
+        <table class="diff-table">${colgroup}<tbody>${hunks.map(renderHunkRows).join("")}</tbody></table>
+      </div>
+    `;
+  }
+
+  function renderReadOnlyContextBox(ctx) {
+    const body = ctx.verified && ctx.lines && ctx.lines.length
+      ? `<div class="diff-wrap"><table class="diff-table"><colgroup><col style="width:52px"><col></colgroup><tbody>` +
+        ctx.lines.map(l => `<tr class="diff-row ext-ctx"><td class="ln-col">${l.lineNo}</td><td class="code-col">${highlightCode(l.text)}</td></tr>`).join("") +
+        `</tbody></table></div>`
+      : `<div style="padding:8px 12px;color:var(--red);font-size:12px;">⚠️ 无法实读上下文：${esc(ctx.error || "空内容")}</div>`;
+    return `
+      <details class="ctx-box">
+        <summary>📎 ${esc(ctx.label)} <span class="meta-sub">(${esc(ctx.file)}:L${ctx.startLine}-L${ctx.endLine} · 脚本实读未改动源码)</span></summary>
+        ${body}
+      </details>
+    `;
+  }
+
+  // -------------------------------------------------------------------------
+  // 分组页（Walkthrough 导读模式 + 增强 Diff 视图）
+  // -------------------------------------------------------------------------
   function renderGroup(groupId) {
     const group = DATA.groups.find(g => g.id === groupId);
     if (!group) {
@@ -1910,133 +3895,343 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       return;
     }
 
-    const fileOrder = [];
-    const hunksByFile = {};
-    for (const hid of group.hunkIds) {
-      const h = hunkById[hid];
-      if (!h) continue;
-      if (!hunksByFile[h.file]) {
-        hunksByFile[h.file] = [];
-        fileOrder.push(h.file);
-      }
-      hunksByFile[h.file].push(h);
-    }
-
+    const mode = getGroupMode(group);
+    const hasSteps = !!(group.steps && group.steps.length);
+    const curStepIdx = STATE.activeStep[group.id] || 1;
     const isDone = !!STATE.reviewedGroups[group.id];
+
+    const coreIds = group.hunkIds.filter(id => isCoreHunk(hunkById[id]));
+    const unreadCoreLines = coreIds.filter(id => !STATE.readHunks[id])
+      .reduce((s, id) => s + ((hunkById[id] || {}).additions || 0) + ((hunkById[id] || {}).deletions || 0), 0);
+
+    // Sticky 执行链路条（支持点击步骤与当前步骤高亮）
     const flowHtml = (group.flow && group.flow.length)
-      ? `<div class="flow-strip"><span class="flow-label">执行链路</span>${group.flow.map(s => `<span class="flow-node">${esc(s)}</span>`).join('<span class="flow-arrow">→</span>')}</div>`
+      ? `<div class="flow-strip"><span class="flow-label">执行链路</span>` +
+        group.flow.map((fl, idx) => {
+          const stNum = fl.step || (hasSteps && idx < group.steps.length ? idx + 1 : null);
+          const activeCls = (mode === "walkthrough" && stNum && stNum === curStepIdx) ? " active-step" : "";
+          const stCls = " st-" + (fl.status || "modified");
+          const dataAttr = stNum
+            ? `data-flow-step="${stNum}"`
+            : (fl.file ? `data-jump-file="${esc(fl.file)}" data-jump-line="${fl.line || 0}"` : "");
+          return `<button class="flow-node${stCls}${activeCls}" ${dataAttr}>${stNum ? stNum + ". " : ""}${esc(fl.label)}</button>`;
+        }).join('<span class="flow-arrow">→</span>') + `</div>`
       : "";
 
     let html = `
-      <div class="group-header">
+      <div class="group-sticky">
         <div class="group-header-top">
           <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
               ${kindBadge(group.kind)}
-              <strong style="font-size:16px;">${esc(group.title)}</strong>
+              <strong style="font-size:15.5px;">${esc(group.title)}</strong>
               ${riskBadge(group.risk)}
-              <span class="badge b-muted">${fileOrder.length} 文件 · ${group.hunkIds.length} 代码块</span>
+              <span class="badge ${unreadCoreLines === 0 ? "b-pass" : "b-muted"}">${unreadCoreLines === 0 ? "核心已读完" : "核心剩 " + unreadCoreLines + " 行"}</span>
             </div>
-            <p class="group-desc">${esc(group.description || "按调用链路顺序审阅；鼠标悬停代码行左侧点击 + 即可直接添加修改建议。")}</p>
+            <p class="group-desc">${esc(group.description || "")}</p>
           </div>
-          <button class="btn ${isDone ? "btn-success" : ""}" id="btnToggleGroupDone">
-            ${isDone ? "✅ 本组已审阅" : "标记本组已审阅"}
-          </button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${hasSteps ? `
+              <div class="btn-seg-wrap">
+                <button class="btn-seg ${mode === "walkthrough" ? "active" : ""}" data-set-gmode="walkthrough">📖 实现导读 (${group.steps.length}步)</button>
+                <button class="btn-seg ${mode === "diff" ? "active" : ""}" data-set-gmode="diff">📄 全量 Diff</button>
+              </div>
+            ` : ''}
+            <button class="btn ${isDone ? "btn-success" : ""}" id="btnToggleGroupDone">
+              ${isDone ? "✅ 本组已审阅" : "标记本组已审阅"}
+            </button>
+          </div>
         </div>
         ${flowHtml}
       </div>
     `;
 
-    // 本组文件速览条 + 仅看核心/展开全部开关
-    const rolesMap = group.fileRoles || {};
-    const outlinePills = fileOrder.map(fp => {
-      const shortName = fp.split("/").slice(-1)[0] || fp;
-      const fh = hunksByFile[fp];
-      const add = fh.reduce((s, h) => s + (h.additions || 0), 0);
-      const del = fh.reduce((s, h) => s + (h.deletions || 0), 0);
-      return `<button class="outline-pill" data-scroll-file="${esc(fp)}">${roleBadge(rolesMap[fp], fp)}<span>${esc(shortName)}</span><span class="stat-add">+${add}</span>${del ? '<span class="stat-del">-' + del + '</span>' : ''}</button>`;
-    }).join("");
+    if (mode === "walkthrough" && hasSteps) {
+      html += `
+        <div class="file-outline">
+          <div style="font-size:12.5px;color:var(--muted);">
+            顺着调用链一步一步读，每步均配有 <strong>为什么（Why）</strong> 旁白、未改动上下文与「查看完整方法」开关。
+          </div>
+          <div class="toolbar-btns">
+            <button class="btn btn-xs ${STATE.stepFocusMode ? "btn-primary" : ""}" id="btnToggleStepFocus">
+              ${STATE.stepFocusMode ? "当前：单步聚焦（点此平铺全部步骤）" : "切换单步聚焦模式"}
+            </button>
+          </div>
+        </div>
+      `;
 
-    html += `
-      <div class="file-outline">
-        <div class="outline-pills">${outlinePills}</div>
-        <button class="btn btn-sm ${STATE.coreOnly ? "btn-primary" : ""}" id="btnToggleCoreOnly">
-          ${STATE.coreOnly ? "当前：折叠胶水/DTO（点此展开全部）" : "折叠 DTO / 胶水代码"}
-        </button>
-      </div>
-    `;
+      const stepsToRender = STATE.stepFocusMode
+        ? group.steps.filter(s => s.index === curStepIdx)
+        : group.steps;
 
-    for (const fpath of fileOrder) {
-      const fMeta = fileByPath[fpath] || { status: "MODIFIED", additions: 0, deletions: 0 };
-      const fHunks = hunksByFile[fpath];
-      const fAdd = fHunks.reduce((s, h) => s + (h.additions || 0), 0);
-      const fDel = fHunks.reduce((s, h) => s + (h.deletions || 0), 0);
-      const fLineSet = new Set();
-      fHunks.forEach(h => h.lines.forEach(l => { if (l.newLine != null) fLineSet.add(l.newLine); }));
+      const coveredInSteps = new Set();
+      group.steps.forEach(s => (s.hunkIds || []).forEach(id => coveredInSteps.add(id)));
 
-      const orphanAis = DATA.aiComments.filter(
-        c => c.file === fpath && resolveCommentGroupId(c.file, c.line) === group.id && (!c.line || !fLineSet.has(c.line))
-      );
-      let orphanHtml = "";
-      if (orphanAis.length) {
-        orphanHtml = '<div style="padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--border);">'
-          + orphanAis.map(renderSingleAiCard).join("")
-          + '</div>';
+      for (const st of stepsToRender) {
+        const sKey = group.id + ":" + st.index;
+        const sRead = !!STATE.readSteps[sKey];
+        const refBadges = (st.refs || []).map(r => {
+          const cls = r.startsWith("D-") ? "b-info" : r.startsWith("B-") ? "b-warn" : r.startsWith("AC-") ? "b-pass" : "b-muted";
+          return `<span class="badge ${cls}">${esc(r)}</span>`;
+        }).join("");
+
+        // 按文件分组渲染本步 hunks
+        const stepHunks = (st.hunkIds || []).map(id => hunkById[id]).filter(Boolean);
+        const byFile = [];
+        const byFileMap = {};
+        for (const h of stepHunks) {
+          if (!byFileMap[h.file]) { byFileMap[h.file] = []; byFile.push(h.file); }
+          byFileMap[h.file].push(h);
+        }
+
+        const codeBlocks = byFile.map(fp => {
+          const fh = byFileMap[fp];
+          if (isTestFilePath(fp) && STATE.foldTests) {
+            return renderCollapsedTestBlock(fp, fh);
+          }
+          return `
+            <div style="border-top:1px solid var(--border);">
+              <div style="padding:6px 14px;background:var(--surface-2);display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                <span class="file-path">${roleBadge((group.fileRoles || {})[fp], fp)} ${esc(fp)}</span>
+                <span class="meta-sub">${fh.length} 代码块</span>
+              </div>
+              ${renderDiffTableForHunks(fh)}
+            </div>
+          `;
+        }).join("");
+
+        const prevStep = group.steps.find(x => x.index === st.index - 1);
+        const nextStep = group.steps.find(x => x.index === st.index + 1);
+
+        html += `
+          <article class="step-card ${sRead ? "step-read" : ""}" data-step-card="${st.index}">
+            <div class="step-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="step-num">步骤 ${st.index} / ${group.steps.length}</span>
+                <strong style="font-size:14.5px;">${esc(st.title)}</strong>
+                ${refBadges}
+              </div>
+              <label style="cursor:pointer;font-size:12px;display:inline-flex;align-items:center;gap:5px;">
+                <input type="checkbox" data-check-step="${esc(sKey)}" data-step-hunks="${esc((st.hunkIds || []).join(","))}" ${sRead ? "checked" : ""} />
+                ${sRead ? "已读此步" : "标记已读"}
+              </label>
+            </div>
+            <div class="step-narrative">${esc(st.narrative)}</div>
+            ${(st.context || []).map(renderReadOnlyContextBox).join("")}
+            ${codeBlocks || '<div class="empty-tip" style="padding:0 15px 12px;">本步骤无额外 Diff 块。</div>'}
+            <div class="step-foot">
+              <div>${prevStep ? `<button class="btn btn-xs" data-goto-step="${prevStep.index}">← 上一步：${esc(prevStep.title)}</button>` : ''}</div>
+              <div>${nextStep ? `<button class="btn btn-xs btn-primary" data-goto-step="${nextStep.index}">下一步：${esc(nextStep.title)} →</button>` : '<span class="badge b-pass">本功能导读结束</span>'}</div>
+            </div>
+          </article>
+        `;
       }
 
-      const tableRows = fHunks.map(h =>
-        STATE.viewMode === "split" ? renderSplitHunk(h) : renderUnifiedHunk(h)
-      ).join("");
+      // 若本组还有未归入 steps 的胶水/测试 hunk，提供折叠入口确保 100% 可见
+      const remainingHunks = group.hunkIds.filter(id => !coveredInSteps.has(id)).map(id => hunkById[id]).filter(Boolean);
+      if (remainingHunks.length && !STATE.stepFocusMode) {
+        html += `
+          <details class="fold-card">
+            <summary>📎 本组其他辅助/导入/单测代码块（${remainingHunks.length} 块 — 默认折叠，点此展开）</summary>
+            <div class="fold-body">${renderDiffTableForHunks(remainingHunks)}</div>
+          </details>
+        `;
+      }
+    } else {
+      // 全量 Diff 模式
+      const fileOrder = [];
+      const hunksByFile = {};
+      for (const hid of group.hunkIds) {
+        const h = hunkById[hid];
+        if (!h) continue;
+        if (STATE.unreadOnly && STATE.readHunks[h.id]) continue;
+        if (STATE.prevOnly && DATA.meta.hasPrevIndex && !h.changedSincePrev) continue;
+        if (!hunksByFile[h.file]) { hunksByFile[h.file] = []; fileOrder.push(h.file); }
+        hunksByFile[h.file].push(h);
+      }
 
-      const rInfo = rolesMap[fpath];
-      const collapsed = STATE.coreOnly && isBoilerplateRole(rInfo, fpath);
-      const symSummary = fHunks.map(h => h.symbol).filter(Boolean);
-      const symHint = symSummary.length
-        ? `<span class="meta-sub" style="margin-left:6px;">(${esc(symSummary.slice(0, 3).join(", "))}${symSummary.length > 3 ? " 等" + symSummary.length + "处" : ""})</span>`
-        : "";
+      const rolesMap = group.fileRoles || {};
+      const outlinePills = fileOrder.map(fp => {
+        const shortName = fp.split("/").slice(-1)[0] || fp;
+        const fh = hunksByFile[fp];
+        const add = fh.reduce((s, h) => s + (h.additions || 0), 0);
+        const del = fh.reduce((s, h) => s + (h.deletions || 0), 0);
+        return `<button class="outline-pill" data-scroll-file="${esc(fp)}">${roleBadge(rolesMap[fp], fp)}<span>${esc(shortName)}</span><span class="stat-add">+${add}</span>${del ? '<span class="stat-del">-' + del + '</span>' : ''}</button>`;
+      }).join("");
 
       html += `
-        <section class="file-card" data-file-card="${esc(fpath)}">
-          <div class="file-header" data-toggle-file="${esc(fpath)}">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              ${roleBadge(rInfo, fpath)}
-              <span class="badge b-muted">${esc(fMeta.status)}</span>
-              <span class="file-path">${esc(fpath)}</span>
-              ${symHint}
-            </div>
-            <div>
-              <span class="stat-add">+${fAdd}</span>
-              <span class="stat-del" style="margin-left:6px;">-${fDel}</span>
-            </div>
+        <div class="file-outline">
+          <div class="outline-pills">${outlinePills || '<span class="meta-sub">当前筛选条件下无匹配代码块</span>'}</div>
+          <div class="toolbar-btns">
+            <button class="btn btn-xs ${STATE.coreOnly ? "btn-primary" : ""}" id="btnToggleCoreOnly">${STATE.coreOnly ? "✓ 已折叠胶水/DTO" : "折叠胶水/DTO"}</button>
+            <button class="btn btn-xs ${STATE.foldTests ? "btn-primary" : ""}" id="btnToggleFoldTests">${STATE.foldTests ? "✓ 单测规格清单" : "展开单测代码"}</button>
+            <button class="btn btn-xs ${STATE.unreadOnly ? "btn-primary" : ""}" id="btnToggleUnreadOnly">${STATE.unreadOnly ? "✓ 仅看未读" : "仅看未读"}</button>
+            ${DATA.meta.hasPrevIndex ? `<button class="btn btn-xs ${STATE.prevOnly ? "btn-primary" : ""}" id="btnTogglePrevOnly">仅看本轮新增 (${DATA.meta.changedSincePrevCount})</button>` : ''}
           </div>
-          <div class="file-body" style="${collapsed ? "display:none;" : ""}">
-            ${orphanHtml}
-            <div class="diff-wrap">
-              <table class="diff-table">
-                ${STATE.viewMode === "split"
-                  ? '<colgroup><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"><col style="width:48px"><col style="width:20px"><col style="width:calc(50% - 68px)"></colgroup>'
-                  : '<colgroup><col style="width:48px"><col style="width:48px"><col style="width:20px"><col></colgroup>'}
-                <tbody>${tableRows}</tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+        </div>
       `;
+
+      for (const fpath of fileOrder) {
+        const fMeta = fileByPath[fpath] || { status: "MODIFIED", additions: 0, deletions: 0 };
+        const allFHunks = hunksByFile[fpath];
+        const fHunks = STATE.coreOnly ? allFHunks.filter(h => !h.isBoilerplate) : allFHunks;
+        const hiddenBpCount = allFHunks.length - fHunks.length;
+        const fAdd = allFHunks.reduce((s, h) => s + (h.additions || 0), 0);
+        const fDel = allFHunks.reduce((s, h) => s + (h.deletions || 0), 0);
+        const rInfo = rolesMap[fpath];
+        const collapsed = STATE.coreOnly && isBoilerplateRole(rInfo, fpath);
+        const isTestF = isTestFilePath(fpath);
+
+        const bodyHtml = isTestF && STATE.foldTests
+          ? renderCollapsedTestBlock(fpath, allFHunks)
+          : (fHunks.length ? renderDiffTableForHunks(fHunks) : '<div class="empty-tip" style="padding:10px 14px;">仅含导入/胶水改动（已折叠）。</div>') +
+            (hiddenBpCount > 0 ? `<div style="padding:6px 14px;background:var(--surface-2);font-size:12px;color:var(--muted);">已折叠 ${hiddenBpCount} 处导入/字段胶水代码块（点顶部「已折叠胶水/DTO」可展开）</div>` : '');
+
+        html += `
+          <section class="file-card" data-file-card="${esc(fpath)}">
+            <div class="file-header" data-toggle-file="${esc(fpath)}">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${roleBadge(rInfo, fpath)}
+                <span class="badge b-muted">${esc(fMeta.status)}</span>
+                <span class="file-path">${esc(fpath)}</span>
+              </div>
+              <div>
+                <span class="stat-add">+${fAdd}</span>
+                <span class="stat-del" style="margin-left:6px;">-${fDel}</span>
+              </div>
+            </div>
+            <div class="file-body" style="${collapsed ? "display:none;" : ""}">
+              ${bodyHtml}
+            </div>
+          </section>
+        `;
+      }
     }
 
     const main = document.getElementById("mainArea");
     main.innerHTML = html;
+    bindLocationLinks(main);
+    bindGroupInteractions(main, group);
+  }
 
-    document.getElementById("btnToggleGroupDone").addEventListener("click", () => {
-      STATE.reviewedGroups[group.id] = !STATE.reviewedGroups[group.id];
+  function renderCollapsedTestBlock(fpath, hunks) {
+    const items = hunks.map(h => {
+      const sfRec = h.symbol ? (DATA.testResults || {})[h.symbol] : null;
+      const statusBadge = sfRec
+        ? `<span class="badge ${sfRec.status === "PASSED" ? "b-pass" : "b-block"}">🔒 ${sfRec.status} ${sfRec.timeMs}ms</span>`
+        : '<span class="badge b-muted">辅助/夹具</span>';
+      const acTags = (h.acIds || []).map(a => `<span class="badge b-info">${esc(a)}</span>`).join("");
+      const shortSym = (h.symbol || h.section || ("Hunk #" + h.id)).split("#").slice(-1)[0];
+      const disp = h.displayName ? `<span class="meta-sub" style="margin-left:6px;">${esc(h.displayName)}</span>` : "";
+      return `
+        <details class="test-spec-item">
+          <summary class="test-spec-head">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${statusBadge}${acTags}<span class="test-spec-name">${esc(shortSym)}</span>${disp}
+            </div>
+            <span class="meta-sub">+${h.additions}/-${h.deletions} · 点开看代码</span>
+          </summary>
+          ${renderDiffTableForHunks([h])}
+        </details>
+      `;
+    }).join("");
+    return `<div class="test-spec-list"><div class="meta-sub" style="margin-bottom:6px;">🧪 测试规格清单（${esc(fpath.split("/").slice(-1)[0])} · 共 ${hunks.length} 块，点单条展开源码）</div>${items}</div>`;
+  }
+
+  function bindGroupInteractions(main, group) {
+    const gid = group.id;
+    const btnDone = document.getElementById("btnToggleGroupDone");
+    if (btnDone) btnDone.addEventListener("click", () => {
+      STATE.reviewedGroups[gid] = !STATE.reviewedGroups[gid];
+      if (STATE.reviewedGroups[gid]) group.hunkIds.forEach(id => { STATE.readHunks[id] = true; });
       saveState();
       renderAll();
     });
-    document.getElementById("btnToggleCoreOnly").addEventListener("click", () => {
-      STATE.coreOnly = !STATE.coreOnly;
-      saveState();
-      renderGroup(groupId);
+
+    main.querySelectorAll("[data-set-gmode]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.groupMode[gid] = btn.getAttribute("data-set-gmode");
+        saveState();
+        updateUrlHash();
+        renderGroup(gid);
+      });
     });
+
+    const btnStepFocus = document.getElementById("btnToggleStepFocus");
+    if (btnStepFocus) btnStepFocus.addEventListener("click", () => {
+      STATE.stepFocusMode = !STATE.stepFocusMode;
+      saveState();
+      renderGroup(gid);
+    });
+
+    main.querySelectorAll("[data-flow-step], [data-goto-step]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const st = Number(btn.getAttribute("data-flow-step") || btn.getAttribute("data-goto-step"));
+        if (!st) return;
+        STATE.groupMode[gid] = "walkthrough";
+        STATE.activeStep[gid] = st;
+        saveState();
+        updateUrlHash();
+        renderGroup(gid);
+        setTimeout(() => {
+          const card = document.querySelector(`[data-step-card="${st}"]`);
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 40);
+      });
+    });
+
+    main.querySelectorAll("[data-check-step]").forEach(chk => {
+      chk.addEventListener("change", () => {
+        const key = chk.getAttribute("data-check-step");
+        STATE.readSteps[key] = chk.checked;
+        const hids = (chk.getAttribute("data-step-hunks") || "").split(",").map(Number).filter(Boolean);
+        hids.forEach(hid => { STATE.readHunks[hid] = chk.checked; });
+        saveState();
+        renderAll();
+      });
+    });
+
+    const toggleMap = [
+      ["btnToggleCoreOnly", "coreOnly"],
+      ["btnToggleFoldTests", "foldTests"],
+      ["btnToggleUnreadOnly", "unreadOnly"],
+      ["btnTogglePrevOnly", "prevOnly"]
+    ];
+    for (const [elId, prop] of toggleMap) {
+      const el = document.getElementById(elId);
+      if (el) el.addEventListener("click", () => { STATE[prop] = !STATE[prop]; saveState(); renderGroup(gid); });
+    }
+
+    main.querySelectorAll("[data-toggle-full-method]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const hid = Number(btn.getAttribute("data-toggle-full-method"));
+        STATE.fullMethodHunks[hid] = !STATE.fullMethodHunks[hid];
+        saveState();
+        renderGroup(gid);
+      });
+    });
+
+    main.querySelectorAll("[data-expand-ctx]").forEach(td => {
+      td.addEventListener("click", () => {
+        const hid = Number(td.getAttribute("data-expand-ctx"));
+        const dir = td.getAttribute("data-dir");
+        const cur = STATE.expandedContext[hid] || { up: 0, down: 0 };
+        cur[dir] = (cur[dir] || 0) + 20;
+        STATE.expandedContext[hid] = cur;
+        saveState();
+        renderGroup(gid);
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-read-hunk]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const hid = Number(btn.getAttribute("data-toggle-read-hunk"));
+        STATE.readHunks[hid] = !STATE.readHunks[hid];
+        saveState();
+        renderAll();
+      });
+    });
+
     main.querySelectorAll("[data-scroll-file]").forEach(btn => {
       btn.addEventListener("click", () => {
         const fp = btn.getAttribute("data-scroll-file");
@@ -2061,11 +4256,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const id = btn.getAttribute("data-ai-id");
         const act = btn.getAttribute("data-ai-act");
         const cur = STATE.aiDecisions[id] || { status: "pending", note: "" };
-        if (act === "accept") {
-          cur.status = cur.status === "accepted" ? "pending" : "accepted";
-        } else if (act === "reject") {
-          cur.status = cur.status === "rejected" ? "pending" : "rejected";
-        } else if (act === "note") {
+        if (act === "accept") cur.status = cur.status === "accepted" ? "pending" : "accepted";
+        else if (act === "reject") cur.status = cur.status === "rejected" ? "pending" : "rejected";
+        else if (act === "note") {
           const val = prompt("请输入你对这条 AI 建议的补充修改说明：", cur.note || "");
           if (val === null) return;
           cur.note = val.trim();
@@ -2104,19 +4297,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 <option value="QUESTION">疑问确认 (QUESTION)</option>
               </select>
             </div>
-            <textarea rows="3" class="ed-text" placeholder="直接写明希望 AI 怎么改（例如：改用乐观锁条件更新、错误码换成 PARAM_INVALID、补充空值边界单测）..."></textarea>
+            <textarea rows="3" class="ed-text" placeholder="直接写明希望 AI 怎么改..."></textarea>
             <div class="card-actions">
-              <button class="btn btn-sm btn-primary ed-save">保存批注</button>
-              <button class="btn btn-sm ed-cancel">取消</button>
+              <button class="btn btn-xs btn-primary ed-save">保存批注</button>
+              <button class="btn btn-xs ed-cancel">取消</button>
             </div>
           </div>
         `;
         const ta = slot.querySelector(".ed-text");
         ta.focus();
-        slot.querySelector(".ed-cancel").addEventListener("click", () => {
-          slot.style.display = "none";
-          slot.firstElementChild.innerHTML = "";
-        });
+        slot.querySelector(".ed-cancel").addEventListener("click", () => { slot.style.display = "none"; slot.firstElementChild.innerHTML = ""; });
         slot.querySelector(".ed-save").addEventListener("click", () => {
           const text = ta.value.trim();
           if (!text) { toast("请输入修改意见内容"); return; }
@@ -2133,27 +4323,75 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     });
   }
 
+  // -------------------------------------------------------------------------
+  // 键盘快捷键（j/k 导航、r 标已读、w 切导读/Diff、n 下一个 AI 发现）
+  // -------------------------------------------------------------------------
+  let focusedHunkIdx = -1;
+  let nextFindingCursor = 0;
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    if (tag === "textarea" || tag === "input" || tag === "select") return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key === "j" || e.key === "k") {
+      const anchors = Array.from(document.querySelectorAll("[data-hunk-anchor], [data-step-card]"));
+      if (!anchors.length) return;
+      focusedHunkIdx = e.key === "j"
+        ? Math.min(anchors.length - 1, focusedHunkIdx + 1)
+        : Math.max(0, focusedHunkIdx - 1);
+      anchors.forEach(a => a.classList.remove("hunk-active", "step-focused"));
+      const cur = anchors[focusedHunkIdx];
+      cur.classList.add(cur.hasAttribute("data-step-card") ? "step-focused" : "hunk-active");
+      cur.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (e.key === "r" && focusedHunkIdx >= 0) {
+      const anchors = Array.from(document.querySelectorAll("[data-hunk-anchor]"));
+      const cur = anchors[focusedHunkIdx];
+      if (cur) {
+        const hid = Number(cur.getAttribute("data-hunk-anchor"));
+        STATE.readHunks[hid] = !STATE.readHunks[hid];
+        saveState();
+        renderAll();
+        toast(STATE.readHunks[hid] ? `已标记 Hunk #${hid} 为已读` : `已取消 Hunk #${hid} 已读`);
+      }
+    } else if (e.key === "w" && STATE.activeTab.startsWith("group:")) {
+      const gid = STATE.activeTab.slice(6);
+      const g = DATA.groups.find(x => x.id === gid);
+      if (g && g.steps && g.steps.length) {
+        STATE.groupMode[gid] = getGroupMode(g) === "walkthrough" ? "diff" : "walkthrough";
+        saveState();
+        updateUrlHash();
+        renderGroup(gid);
+        toast("已切换为：" + (STATE.groupMode[gid] === "walkthrough" ? "实现导读模式" : "全量 Diff 模式"));
+      }
+    } else if (e.key === "n") {
+      const activeAis = DATA.aiComments.filter(c => !c.fixedInLoop);
+      if (!activeAis.length) { toast("当前无未决 AI 发现"); return; }
+      const item = activeAis[nextFindingCursor % activeAis.length];
+      nextFindingCursor++;
+      jumpToLocation(item.file, item.line, false);
+      toast(`定位到 [${item.severity}] ${item.id}: ${item.title}`);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 修改指令篮导出
+  // -------------------------------------------------------------------------
   function buildPromptText() {
-    const acceptedAis = DATA.aiComments.filter(c => {
-      const d = STATE.aiDecisions[c.id];
-      return d && d.status === "accepted";
-    });
+    const acceptedAis = DATA.aiComments.filter(c => !c.fixedInLoop && (STATE.aiDecisions[c.id] || {}).status === "accepted");
     const humans = STATE.humanComments;
     const gnote = (STATE.globalNote || "").trim();
 
     if (!acceptedAis.length && !humans.length && !gnote) {
-      return "当前修改指令篮为空。\n\n你可以：\n1. 在首页「AI 审查发现索引」或代码行内点击「采纳」；\n2. 在代码分组里点击任意代码行左侧的「+」添加行内修改意见；\n3. 或在上方输入框填写全局补充要求。";
+      return "当前修改指令篮为空。\n\n你可以：\n1. 在首页「需要你决定的事」点击「采纳」或对 Coder 隐式决策点击「要求改用备选 / 提意见」；\n2. 在代码行左侧点击「+」添加行内修改意见；\n3. 或在上方输入框填写全局补充要求。";
     }
 
     const lines = [
       `请根据我在 CR 审阅台中确认的人工 Review 修改意见，执行 /spec-dev 阶段 5（人工 CR 定点修订）：`,
-      `1. 派发 \`java-coder\` 按下方意见逐条定点修改代码并补齐对应回归单测，跑通 \`mvn test\`；`,
-      `2. 再派发全新的 \`java-reviewer\` 复验，并刷新 \`cr-brief.md\` 与 \`cr-review.html\`。`,
+      `1. 派发 \`java-coder\` 按下方意见逐条定点修改代码并补齐回归单测，跑通 \`mvn test\`；`,
+      `2. 沿用 \`base.txt\` 刷新 diff-index（保留上一轮为 diff-index.prev.json），派发全新 \`java-reviewer\` 复验并重新渲染 \`cr-review.html\` 与 \`cr-brief.md\`。`,
       ""
     ];
-    if (DATA.meta.changeDir) {
-      lines.push(`### 变更目录\n- \`${DATA.meta.changeDir}\`\n`);
-    }
+    if (DATA.meta.changeDir) lines.push(`### 变更目录\n- \`${DATA.meta.changeDir}\`\n`);
     if (acceptedAis.length) {
       lines.push("### 1. 采纳的 AI 审查意见（必须修复）");
       acceptedAis.forEach((c, idx) => {
@@ -2167,10 +4405,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       lines.push("");
     }
     if (humans.length) {
-      lines.push("### 2. 人工新增行内修改意见");
+      lines.push("### 2. 人工新增修改意见（含隐式决策调整）");
       humans.forEach((h, idx) => {
         lines.push(`${idx + 1}. **[${h.kind}] \`${h.file}:L${h.line}\`**`);
-        if (h.snippet) lines.push(`   - 对应代码：\`${h.snippet}\``);
+        if (h.snippet) lines.push(`   - 对应上下文：\`${h.snippet}\``);
         lines.push(`   - 修改要求：${h.text}`);
       });
       lines.push("");
@@ -2189,15 +4427,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       round: DATA.meta.round,
       exportedAt: new Date().toISOString(),
       acceptedAiComments: DATA.aiComments
-        .filter(c => (STATE.aiDecisions[c.id] || {}).status === "accepted")
+        .filter(c => !c.fixedInLoop && (STATE.aiDecisions[c.id] || {}).status === "accepted")
         .map(c => ({
           id: c.id, severity: c.severity, ruleRef: c.ruleRef,
           file: c.file, line: c.line, title: c.title,
           suggestion: c.suggestion, humanNote: (STATE.aiDecisions[c.id] || {}).note || ""
         })),
       rejectedAiCommentIds: DATA.aiComments
-        .filter(c => (STATE.aiDecisions[c.id] || {}).status === "rejected")
+        .filter(c => !c.fixedInLoop && (STATE.aiDecisions[c.id] || {}).status === "rejected")
         .map(c => c.id),
+      acknowledgedBehaviors: Object.keys(STATE.ackBehaviors).filter(k => STATE.ackBehaviors[k]),
       humanComments: STATE.humanComments,
       globalNote: (STATE.globalNote || "").trim()
     };
@@ -2229,15 +4468,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   function renderAll() {
+    focusedHunkIdx = -1;
     renderTopbar();
     renderSidebar();
-    if (STATE.activeTab === "overview") {
-      renderOverview();
-    } else if (STATE.activeTab.startsWith("group:")) {
-      renderGroup(STATE.activeTab.slice(6));
-    } else {
-      renderOverview();
-    }
+    if (STATE.activeTab === "overview") renderOverview();
+    else if (STATE.activeTab.startsWith("group:")) renderGroup(STATE.activeTab.slice(6));
+    else renderOverview();
   }
 
   document.getElementById("btnViewMode").addEventListener("click", () => {
@@ -2251,20 +4487,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     renderTopbar();
   });
   document.getElementById("btnOpenCart").addEventListener("click", openDrawer);
-  document.getElementById("btnCloseCart").addEventListener("click", () => {
-    document.getElementById("drawerMask").classList.remove("open");
-  });
-  document.getElementById("drawerMask").addEventListener("click", (e) => {
-    if (e.target.id === "drawerMask") e.target.classList.remove("open");
-  });
+  document.getElementById("btnCloseCart").addEventListener("click", () => document.getElementById("drawerMask").classList.remove("open"));
+  document.getElementById("drawerMask").addEventListener("click", (e) => { if (e.target.id === "drawerMask") e.target.classList.remove("open"); });
   document.getElementById("globalNote").addEventListener("input", (e) => {
     STATE.globalNote = e.target.value;
     saveState();
     document.getElementById("promptPreview").textContent = buildPromptText();
   });
   document.getElementById("btnCopyPrompt").addEventListener("click", async () => {
-    const txt = buildPromptText();
-    const ok = await copyTextSafe(txt);
+    const ok = await copyTextSafe(buildPromptText());
     toast(ok ? "✅ 已复制修改指令，直接粘贴回 OpenCode 即可！" : "复制失败，请手动选中预览框内容复制");
   });
   document.getElementById("btnDownloadJson").addEventListener("click", () => {
@@ -2287,6 +4518,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     toast("已清空本地批注");
   });
 
+  applyHashOnInit();
   renderAll();
 })();
 </script>

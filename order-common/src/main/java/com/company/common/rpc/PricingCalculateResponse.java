@@ -14,4 +14,6 @@ public class PricingCalculateResponse {
     private Long discountAmountCents;
     private Long payableAmountCents;
     private String appliedCouponCode;
+    private Boolean couponValid;
+    private String couponMessage;
 }

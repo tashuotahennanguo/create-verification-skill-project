@@ -25,4 +25,8 @@ public class PricingCalculateRequest {
     private Integer quantity;
 
     private String couponCode;
+
+    private Boolean dryRun;
+
+    private String orderNo;
 }

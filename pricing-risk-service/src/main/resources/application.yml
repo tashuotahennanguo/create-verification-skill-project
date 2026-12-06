@@ -26,6 +26,7 @@ mybatis-plus:
 
 pricing-risk:
   max-single-order-cents: 500000
+  max-daily-order-cents: 1000000
   blocked-users:
     - blocked-user
     - fraud-tester

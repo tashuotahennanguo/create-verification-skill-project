@@ -23,4 +23,7 @@ public class RiskCheckRequest {
 
     @Min(1)
     private Long originalAmountCents;
+
+    @Min(0)
+    private Long recent24hAmountCents;
 }

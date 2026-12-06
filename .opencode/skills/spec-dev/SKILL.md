@@ -1,6 +1,6 @@
 ---
 name: spec-dev
-description: "Java Spec 驱动编码全流程编排入口（对应 /spec-dev）。当用户提出需要按规范完成的新需求、功能改动或复杂缺陷修复时触发：先读仓库宪章与现有代码完成 1~2 轮需求澄清并输出面向人类的技术方案 design.md，待人工确认后生成 spec.md 与 tasks.md，再依次派发独立上下文的 java-coder 子 Agent 编码与只读 java-reviewer 子 Agent 评审（P0/P1 最多自动回环修复 2 轮），最终产出 cr-brief.md 辅助人工快速 CR。"
+description: "Java Spec 驱动编码全流程编排入口（对应 /spec-dev）。当用户提出需要按规范完成的新需求、功能改动或复杂缺陷修复时触发：先读仓库宪章与现有代码完成 1~2 轮需求澄清并输出高可读性技术方案 design.md，待人工确认后生成 spec.md 与 tasks.md，再按基线锁定的 Diff 范围依次派发独立上下文的 java-coder 编码与两段式只读 java-reviewer（AUDIT 找问题回环 + NARRATE 产导读 JSON），最终由确定性脚本同步渲染 cr-review.html 与 cr-brief.md。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -11,114 +11,142 @@ metadata:
 
 本技能是面向 Java 后端团队的唯一 Spec 编码主编排器。全流程中文输出（仅保留类名、字段名、路径、SQL、命令等技术标识为英文）。
 
+> **全流程追溯主线**：`design.md` 决策/行为变化（`D-n` / `B-n`）→ `spec.md` 验收标准（`AC-n`）→ `java-coder` 代码与带 `AC-n` 标注的单测 + 《实现决策日志》 → `cr-review.html` 脚本实证核验。
+
 ## 0. 启动初始化与车道分流
 
-1. 读取仓库根目录 `CONSTITUTION.md`（若不存在则检查 `AGENTS.md` / `README.md` 与 `pom.xml`，提取 Java/Spring 版本、分层约定与构建命令）。
+1. 读取仓库根目录 `CONSTITUTION.md`（规范自动发现规则统一以 `java-spec-execution` §1 为准，不在此处重复罗列路径）。
 2. 为本次需求确定变更目录：`docs/specs/changes/<YYYYMMDD-kebab-slug>/`（记为 `<CHANGE_DIR>`）。
 3. **快慢车道判断**（先读相关源码再判断，不凭空猜测）：
    - **Fast Lane（轻量通道）**：仅涉及单模块、无表结构/RPC 契约变更、不涉及复杂并发或状态机的小改动或简单 Bug 修复。
-     - 若符合，向用户确认是否走 Fast Lane；同意后跳过完整 `design.md`，用 10 行以内摘要确认根因与改法 → 写入精简 `spec.md` 与 `tasks.md` → 直接进入阶段 3 和阶段 4。
+     - 若符合，向用户确认是否走 Fast Lane；同意后跳过完整 `design.md`，用 10 行以内摘要确认根因、行为变化与改法 → 写入精简 `spec.md` 与 `tasks.md` → 直接进入阶段 3 和阶段 4。
    - **Standard Lane（标准通道，默认）**：新接口、改表、跨模块 RPC/MQ、核心业务链路或状态机改动。严格执行阶段 1 → 4。
 
 ---
 
-## 阶段 1：需求澄清与技术方案（面向人类评审）
+## 阶段 1：需求澄清与技术方案（面向人类 5 分钟拍板）
 
-**目标**：在不浪费用户时间的前提下消除需求歧义，产出一份让研发/TL 5 分钟能拍板的《技术方案》。
+**目标**：在不浪费用户时间的前提下消除需求歧义，产出一份让研发/TL 5 分钟读完就能拍板的《技术方案》。
 
 1. **先读代码，后提问**：定位需求涉及的 Controller、Service、Mapper/XML、Entity、DTO、RPC/MQ 与数据库脚本，掌握现有调用链与同类实现。禁止询问代码里已经写明的事实。
 2. **1~2 轮聚焦追问**：仅针对真正影响设计且代码中无法推导的歧义提问（业务边界、异常行为、历史数据兼容、幂等与权限策略、并发量级）。每个问题给出你的**推荐默认选项**，方便用户快速回复确认。若需求本身已无实质歧义，跳过追问直接出方案。
-3. **撰写技术方案 `<CHANGE_DIR>/design.md`**：
-   - 在写文件前，先读取 [`references/design-template.md`](references/design-template.md) 并完整遵循其章节结构。
-   - **源头反过度设计（YAGNI）**：明确写出 `Out of Scope（明确不做什么）`；优先复用仓库既有组件、表字段与分层风格，拒绝无真实复用场景的策略模式、多余抽象层和预留扩展点。
-4. **【强制人工门禁】**：向用户简要汇报 `design.md` 路径与 3~5 个最需关注的设计决策点，**立即停止并等待用户明确回复“确认/通过”**。在用户修改意见全部收敛前，严禁进入阶段 2，严禁修改任何业务源码。
+3. **撰写高可读技术方案 `<CHANGE_DIR>/design.md`**：
+   - 先读取 [`references/design-template.md`](references/design-template.md) 并严格遵循结构。
+   - **可读性硬约束**：
+     - **正文 ≤ 120 行**（不含折叠附录），严禁把完整 DDL、完整接口字段表、SQL 原文塞进 `design.md`（全部下沉到 `spec.md`）；
+     - 开头必须给 **§0 一屏结论（TL;DR）** 与 **§1 行为变化清单（Before → After，`B-1..B-k`）**，所有会影响存量用户/老数据/老调用方的变化必须置顶标明；
+     - 关键取舍用 **§2 决策卡（`D-1..D-n`）** 写清「选择 / 备选及放弃原因 / 代价」；
+     - 附 **1 张着色变更全景图**（绿=新增 / 黄=修改 / 灰=复用）+ **最多 1 张最复杂链路的时序图**；
+     - 风险核对表只列“涉及”的维度，不涉及项合并为一行说明。
+   - **源头反过度设计（YAGNI）**：明确写出 `Out of Scope`，拒绝无真实复用场景的策略模式、多余抽象层和预留扩展点。
+4. **【强制人工门禁】**：直接向用户展示 `design.md` 路径，并**原样复述 §0 一屏结论与 §1 行为变化清单**（不再另写冗长总结），**立即停止并等待用户明确回复“确认/通过”**。在用户修改意见全部收敛前，严禁进入阶段 2，严禁修改任何业务源码。
 
-**完成标准**：`<CHANGE_DIR>/design.md` 已落盘且获得用户明确放行。
+**完成标准**：`<CHANGE_DIR>/design.md` 已落盘（正文 ≤ 120 行）且获得用户明确放行。
 
 ---
 
 ## 阶段 2：生成执行契约（`spec.md`）与原子任务清单（`tasks.md`）
 
 1. 读取 [`references/spec-template.md`](references/spec-template.md)，将已确认的 `design.md` 固化为 `<CHANGE_DIR>/spec.md`：
-   - 精确到包路径、类名、方法签名、入参/出参 DTO 及校验注解、错误码、SQL/DDL 与**可验证的 Given-When-Then 验收标准（AC-1, AC-2...）**。
-   - `spec.md` 与 `design.md` 保持单向一致，不擅自加需求。
+   - 补齐 `design.md` 中下沉的精确包路径、类名、方法签名、入参/出参 DTO 完整字段表及校验注解、错误码、完整 SQL/DDL 与**可验证的 Given-When-Then 验收标准（AC-1..N）**；
+   - 每条 AC 必须标注来源决策（`D-n` / `B-n`），保持与 `design.md` 单向一致，不擅自加需求。
 2. 读取 [`references/tasks-template.md`](references/tasks-template.md)，生成 `<CHANGE_DIR>/tasks.md`：
-   - 按 Java 依赖顺序分层拆分原子任务（如 `T1 契约/模型 → T2 数据层 → T3 核心 Service + 单测 → T4 接口层 + 校验测试`）。
-   - 每条任务绑定精确涉及文件、对应 AC 编号与定向 Maven 验证命令。
+   - 按 Java 依赖顺序自底向上分层拆分原子任务；若总任务 `> 5` 或跨多个微服务，划分为 `Phase 1 / Phase 2` 便于分批派发 `java-coder`。
+   - 每条任务绑定精确涉及文件、对应 `D-n`/`AC-n` 与定向 Maven 验证命令。
 3. 向用户用 3 行通报 `spec.md` 与 `tasks.md` 已生成，随即进入阶段 3（若用户在阶段 1 确认时要求先审 Spec/Task，则在此暂停一次）。
 
-**完成标准**：`<CHANGE_DIR>/spec.md` 与 `<CHANGE_DIR>/tasks.md` 均完整落盘，且每条 AC 至少映射到一个 Task。
+**完成标准**：`<CHANGE_DIR>/spec.md` 与 `<CHANGE_DIR>/tasks.md` 均完整落盘，且每条 `D-n` / `B-n` 与 `AC-n` 均有清晰映射。
 
 ---
 
-## 阶段 3：派发独立 `java-coder` Subagent 编码
+## 阶段 3：锁定基线并派发独立 `java-coder` Subagent 编码
 
-**目标**：让编码 Agent 在干净上下文中严格按契约与 Ponytail 克制原则完成代码与单测，并过确定性构建门禁。
+**目标**：先锁定本次变更的 Git 基线防止 Diff 漂移，再让编码 Agent 在干净上下文中严格按契约、先测后写与克制原则完成实现并通过确定性门禁。
 
-1. 调用 **`java-coder` subagent**（独立子会话），提示词中仅传递必要路径与指令，不倾倒阶段 1 的冗长闲聊：
-   - 仓库与团队规范：`CONSTITUTION.md`（并自动发现仓库/受影响模块下的 `AGENTS.md`、`RULE.md`、`CLAUDE.md`、`.opencode/rules/**/*.md`）
-   - 变更目录：`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`
-   - 要求加载 `java-spec-execution`、`java-anti-slop`、`java-unit-testing`，按 `tasks.md` 逐块实现并更新勾选状态，跑通 Maven 编译与单测门禁，最终将交付摘要写入 `<CHANGE_DIR>/impl-summary.md`。
-2. 收到 `java-coder` 回报后：
-   - 若其上报“Spec 与现状代码存在实质冲突（BLOCKED）”：立即向用户汇报冲突并裁决，不强行继续。
-   - 核对 `<CHANGE_DIR>/impl-summary.md` 中确定性门禁（编译 + 单测）为全绿后，进入阶段 4。
+1. **锁定本次 Diff 基线**（主会话执行，仅首次进入阶段 3 时运行）：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
+     --repo . \
+     --out <CHANGE_DIR>/base.txt
+   ```
+   > 后续所有 `index` 命令必须传入 `--base-file <CHANGE_DIR>/base.txt`，即使中途存在 commit 也不会错算审阅范围。
+2. **派发 `java-coder` subagent**（独立子会话，不倾倒阶段 1 的冗长闲聊）：
+   - 若 `tasks.md` 任务数 `<= 5` 且改动集中：单次派发完成全部任务；
+   - 若 `tasks.md` 任务数 `> 5` 或跨 2+ 微服务：按 `tasks.md` 的 `Phase` 分批派发多个独立 `java-coder` 子会话（每批传入 `spec.md`、`tasks.md` 与当前 Phase 范围，完成后再起下一批），避免长上下文后半程退化。
+   - 提示词中传递：`<CHANGE_DIR>/design.md`、`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`，要求加载 `java-spec-execution`、`java-anti-slop`、`java-unit-testing`、`java-backend-pitfalls`，按规范先写带 `AC-x` 标注的单测再实现、自检 `java-backend-pitfalls`、跑通全量 `mvn test`（保留 `target/surefire-reports/*.xml`），并将交付摘要（含《设计决策落地映射》与《实现决策日志》）写入 `<CHANGE_DIR>/impl-summary.md`。
+3. 收到 `java-coder` 回报后：
+   - 若其上报 `STATUS: BLOCKED`：立即向用户汇报冲突并裁决，不强行继续；
+   - 核对 `<CHANGE_DIR>/impl-summary.md` 中编译 + 单测全绿且《实现决策日志》已填写后，进入阶段 4。
 
-**完成标准**：`tasks.md` 全部勾选、`impl-summary.md` 已落盘、确定性构建与单测门禁全绿。
+**完成标准**：`<CHANGE_DIR>/base.txt` 已落盘、`tasks.md` 全部勾选、`impl-summary.md` 已落盘、确定性构建与单测门禁全绿。
 
 ---
 
-## 阶段 4：派发独立只读 `java-reviewer` Subagent 评审与渲染本地 CR 审阅台
+## 阶段 4：两段式只读 `java-reviewer`（审计回环 → 导读生成）与确定性渲染
 
-**目标**：在**完全隔离的新上下文**中以只读身份做 Checker → Judge 两段式审查，并通过确定性 Python 脚本同时生成文本版 `cr-brief.md` 与交互式离线网页 `cr-review.html`。
+**目标**：把**“找问题（AUDIT）”**与**“写导读（NARRATE）”**拆成独立步骤，避免冗长 JSON/MD 输出挤占查 Bug 注意力；最终由确定性 Python 脚本同步渲染 `cr-review.html` 与 `cr-brief.md`（含 `git grep` 真实影响面与 Surefire 实证核验）。
 
 设 `review_round = 1`，最大自动修复回环次数 `MAX_FIX_ROUNDS = 2`：
+
+### 4.1 审计与自动修复回环（`MODE: AUDIT`）
 
 1. **生成确定性 Diff Hunk 索引**（主会话执行）：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
+     --base-file <CHANGE_DIR>/base.txt \
      --out <CHANGE_DIR>/diff-index.json \
      --summary <CHANGE_DIR>/diff-index.txt
    ```
-2. **启动全新的 `java-reviewer` subagent**（只读，严禁复用 `java-coder` 上下文），传递：
-   - 仓库与团队规范：`CONSTITUTION.md`（并自动扫描仓库/受影响模块下的 `AGENTS.md`、`AGENT.md`、`RULE.md`、`CLAUDE.md`、`.opencode/rules/**/*.md`，按改动路径筛选适用规则做逐条台账审计）
-   - 变更契约与 Hunk 索引：`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`、`<CHANGE_DIR>/impl-summary.md`、`<CHANGE_DIR>/diff-index.txt`
-   - 评审轮次：`round = <review_round>`
-   - 要求加载 `java-code-review-core`、`java-backend-pitfalls`、`cr-brief-generator`，完成 Checker → Judge 审查并返回：**评审结论 + 结构化分级问题清单（P0/P1/P2）+ 完整 `review-data.json` JSON + 完整 `cr-brief.md` Markdown 正文**。
-3. **根据评审结论流转**：
-   - **存在 P0 或 P1 问题，且 `review_round <= MAX_FIX_ROUNDS`**：
-     1. 再次派发新的 `java-coder` subagent，仅传入 `<CHANGE_DIR>/spec.md` 与本次 Reviewer 确认的 P0/P1 问题清单，要求定点修复、补齐对应单测并重跑全量 Maven 单测，同时追加记录到 `<CHANGE_DIR>/impl-summary.md`。
-     2. `review_round += 1`，回到步骤 1 重新生成 `diff-index.json` 并启动全新的 `java-reviewer` 复验。
-   - **无 P0/P1 问题，或已达到 `MAX_FIX_ROUNDS` 熔断上限**：
-     1. 将最终版《CR 导读卡》写入 `<CHANGE_DIR>/cr-brief.md`（若因熔断退出，在顶部显著标注“已达最大自动修复轮次，以下遗留问题需人工拍板”）。
-     2. 将 `review-data.json` 写入 `<CHANGE_DIR>/review-data.json`。
-     3. **渲染交互式本地 HTML 审阅台**（主会话执行）：
-        ```bash
-        python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
-          --index <CHANGE_DIR>/diff-index.json \
-          --review <CHANGE_DIR>/review-data.json \
-          --out <CHANGE_DIR>/cr-review.html
-        ```
-     4. 结束本轮流程并向用户交付。
+   > 第 2 轮及以上在覆盖 `diff-index.json` 前，先将上一轮文件备份为 `<CHANGE_DIR>/diff-index.prev.json`，供渲染时高亮“本轮新增改动”。
+2. **启动全新的 `java-reviewer` subagent（`MODE: AUDIT`）**，仅传递：
+   - 模式声明：`MODE: AUDIT`，`round = <review_round>`；
+   - 路径：`<CHANGE_DIR>/design.md`、`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/tasks.md`、`<CHANGE_DIR>/impl-summary.md`、`<CHANGE_DIR>/diff-index.txt`；
+   - **若 `round >= 2`**：同时传入**上一轮已确认的问题清单**，要求 Reviewer 先逐条核销旧 P0/P1 修复情况，再仅对本轮新改动 Hunk 扫描新的 P0/P1，确保回环收敛；
+   - 要求加载 `java-code-review-core`、`java-backend-pitfalls`、`java-anti-slop`，仅返回 **评审结论（VERDICT/COUNTS）+ Judge 反向验真后的结构化问题清单（P0/P1/P2）+ 团队规范核对摘要**（本阶段不输出 `review-data.json` 与 `cr-brief.md`）。
+3. **根据审计结论流转**：
+   - **存在 P0 或 P1，且 `review_round <= MAX_FIX_ROUNDS`**：
+     1. 派发新的 `java-coder` subagent（Fix Pass），仅传入 `<CHANGE_DIR>/spec.md` 与本轮 P0/P1 问题清单，要求定点最小修复、补齐回归单测、重跑全量 `mvn test`，并在 `impl-summary.md` 追加「修复前后对照表」。
+     2. `review_round += 1`，备份上一轮 `diff-index.json` → `diff-index.prev.json`，回到步骤 4.1.1 复验。
+   - **无 P0/P1，或已达到 `MAX_FIX_ROUNDS` 熔断上限**：进入 **4.2 最终导读生成**。
 
-**完成标准**：`<CHANGE_DIR>/cr-brief.md`、`<CHANGE_DIR>/review-data.json` 与 `<CHANGE_DIR>/cr-review.html` 均已落盘且 100% Hunk 覆盖率校验通过。
+### 4.2 最终导读生成（`MODE: NARRATE`）与确定性渲染
+
+1. **启动全新的 `java-reviewer` subagent（`MODE: NARRATE`）**，传递：
+   - 模式声明：`MODE: NARRATE`；
+   - 路径：`<CHANGE_DIR>/design.md`、`<CHANGE_DIR>/spec.md`、`<CHANGE_DIR>/impl-summary.md`、`<CHANGE_DIR>/diff-index.txt`；
+   - 审计输入：上述审计阶段的最终结论、未决 findings、前序回环已修复 findings（标记 `fixedInLoop: true, fixedInRound: <k>`）与规范核对台账；
+   - 要求加载 `cr-brief-generator` 并严格遵循 `review-data-schema.md`（v3），**仅输出一份完整 `review-data.json`**（包含设计决策映射 `decisions`、行为变化 `behaviorChanges`、隐式决策 `implicitDecisions`、带步骤旁白与未改动上下文引用的垂直功能 `groups[].steps`、带 `symbol` 的 `impactAnalysis` 与 `failureModes`；**严禁手写 `cr-brief.md` 或 HTML**）。
+2. 主会话将 `review-data.json` 写入 `<CHANGE_DIR>/review-data.json`。
+3. **确定性渲染 HTML + Markdown**（主会话执行）：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
+     --repo . \
+     --index <CHANGE_DIR>/diff-index.json \
+     --review <CHANGE_DIR>/review-data.json \
+     --out <CHANGE_DIR>/cr-review.html \
+     --md <CHANGE_DIR>/cr-brief.md
+   ```
+   > 若存在 `<CHANGE_DIR>/diff-index.prev.json`，额外传入 `--prev-index <CHANGE_DIR>/diff-index.prev.json`。脚本会自动完成：100% Hunk 覆盖率校验、Java 完整方法与未改动上下文实读、`git grep` 真实调用点检索、Surefire XML 实证核验，以及 `cr-review.html` + `cr-brief.md` 双产物同步渲染。
+
+**完成标准**：`<CHANGE_DIR>/review-data.json`、`<CHANGE_DIR>/cr-review.html` 与 `<CHANGE_DIR>/cr-brief.md` 均已落盘，100% Hunk 覆盖率通过且无越界行号告警。
 
 ---
 
 ## 阶段 5：人工 CR 定点修订闭环（用户从 `cr-review.html` 粘贴修改指令时触发）
 
-当用户在浏览器打开 `<CHANGE_DIR>/cr-review.html`，完成行内批注或采纳 AI 建议，点击「一键复制修改指令」并粘贴回对话时：
+当用户在浏览器打开 `<CHANGE_DIR>/cr-review.html`，完成行内批注、采纳 AI 建议或对隐式决策提出改法，点击「一键复制修改指令」并粘贴回对话时：
 
-1. 解析用户粘贴的变更目录、采纳的 AI 意见、人工行内修改意见（含精确 `文件:行号`）与全局说明。
-2. 派发新的 **`java-coder` subagent**，仅传入 `CONSTITUTION.md`、`<CHANGE_DIR>/spec.md` 与本轮人工修改清单，要求逐条定点修改、补充回归单测、跑通 `mvn test` 并追加记录到 `<CHANGE_DIR>/impl-summary.md`。
-3. 重新执行阶段 4（刷新 `diff-index.json` → 启动全新 `java-reviewer` 核验所有人工意见均已落实 → 更新 `cr-brief.md`、`review-data.json` 并重新渲染新版 `<CHANGE_DIR>/cr-review.html`）。
+1. 解析用户粘贴的变更目录、采纳的 AI 意见、隐式决策意见、人工行内修改意见（含精确 `文件:行号`）与全局说明。
+2. 派发新的 **`java-coder` subagent**，传入 `<CHANGE_DIR>/spec.md` 与本轮人工修改清单，逐条定点修改、补充回归单测、跑通 `mvn test` 并在 `impl-summary.md` 追加修复对照记录。
+3. 备份 `diff-index.json` → `diff-index.prev.json`，重新执行阶段 4（沿用 `<CHANGE_DIR>/base.txt` 刷新索引 → `AUDIT` 核验所有人工意见已落实 → `NARRATE` 更新 `review-data.json` → 脚本重渲染新版 `cr-review.html` 与 `cr-brief.md`）。
 
 ---
 
 ## 6. 最终交付给用户
 
 用精炼的中文向用户汇报 4 件事：
-1. **最终状态**：`PASS` / `PASS_WITH_COMMENTS` / `需人工介入（熔断）`，以及经历了多少轮评审回环；
-2. **优先打开审阅台**：给出 **`<CHANGE_DIR>/cr-review.html`** 的本地路径，提醒用户直接在浏览器打开即可按分组看 Diff、点击行首 `+` 提修改意见并「一键复制修改指令」发回继续迭代；同时附 `design.md`、`spec.md`、`tasks.md`、`impl-summary.md`、`cr-brief.md` 路径；
-3. **关键提示**：列出 2~4 个最需人工肉眼核对的高风险点与团队规范核对摘要；
+1. **最终状态**：`PASS` / `PASS_WITH_COMMENTS` / `需人工介入（熔断）`，经历轮次与 Surefire 实测单测结果；
+2. **优先打开审阅台**：给出 **`<CHANGE_DIR>/cr-review.html`** 的本地路径，提醒用户首页直接看「需要你决定的事」与全景调用图，进功能分组可按「实现导读（Walkthrough）」逐步看调用链并一键展开完整方法；同时附 `design.md`、`spec.md`、`impl-summary.md`、`cr-brief.md` 路径；
+3. **关键提示**：列出 2~4 个最需人工拍板的点（未决问题 / Coder 隐式决策 / 标记 `🤖 AI 声明，未核验` 的条目）；
 4. **下一步建议**：若仓库存在 `.opencode/skills/verify-*/SKILL.md`，提示用户可在 CR 定稿后运行 `/verify <目标功能>` 做真实环境端到端接口与 DB/MQ 验证；PR 合并后可将 `<CHANGE_DIR>` 移入 `docs/specs/archive/` 归档。

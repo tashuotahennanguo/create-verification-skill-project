@@ -12,6 +12,7 @@ import com.company.orderhub.client.PricingRiskRpcGateway;
 import com.company.orderhub.config.OrderHubProperties;
 import com.company.orderhub.dto.CreateOrderRequest;
 import com.company.orderhub.dto.OrderEventMessage;
+import com.company.orderhub.dto.OrderPreviewResponse;
 import com.company.orderhub.dto.OrderTimelineItem;
 import com.company.orderhub.dto.PageResult;
 import com.company.orderhub.dto.RefundOrderRequest;
@@ -83,6 +84,9 @@ public class OrderService {
         }
 
         long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());
+        long recent24hAmountCents = recentValidAmount(userId);
+        // orderNo 前移：核销流水与库存/落库补偿都必须绑定同一个真实订单号
+        String orderNo = generateOrderNo();
 
         // 1. RPC 调用下游风控校验
         RiskCheckResponse risk = pricingRiskRpcGateway.checkRisk(RiskCheckRequest.builder()
@@ -90,28 +94,44 @@ public class OrderService {
                 .sku(sku)
                 .quantity(request.getQuantity())
                 .originalAmountCents(originalAmount)
+                .recent24hAmountCents(recent24hAmountCents)
                 .build());
         if (!risk.isAllowed()) {
             throw new BizException(ErrorCode.RISK_REJECTED, risk.getReason());
         }
 
-        // 2. RPC 调用下游算价与优惠券核销
-        PricingCalculateResponse pricing = pricingRiskRpcGateway.calculatePrice(PricingCalculateRequest.builder()
-                .userId(userId)
-                .sku(sku)
-                .unitPriceCents(product.getPriceCents())
-                .quantity(request.getQuantity())
-                .couponCode(request.getCouponCode())
-                .build());
+        // 2. RPC 调用下游算价与优惠券核销；3. 原子防超卖扣减本地 MySQL 库存
+        PricingCalculateResponse pricing;
+        int updated;
+        try {
+            pricing = pricingRiskRpcGateway.calculatePrice(PricingCalculateRequest.builder()
+                    .userId(userId)
+                    .sku(sku)
+                    .unitPriceCents(product.getPriceCents())
+                    .quantity(request.getQuantity())
+                    .couponCode(request.getCouponCode())
+                    .orderNo(orderNo)
+                    .build());
+            updated = productMapper.deductStock(sku, request.getQuantity());
+        } catch (BizException ex) {
+            // 只有 RPC 调用失败（读超时/响应丢失）才会出现下游已提交核销而本地回滚，需按同一订单号退券；
+            // COUPON_INVALID / COUPON_EXHAUSTED 等确定性业务拒绝在下游已回滚，重复退券无意义
+            if (ex.getErrorCode() == ErrorCode.RPC_CALL_FAILED) {
+                pricingRiskRpcGateway.releaseCouponSafely(request.getCouponCode(), orderNo);
+            }
+            throw ex;
+        } catch (RuntimeException ex) {
+            // 扣库存 SQL 等运行时异常：本地回滚但下游核销已提交，同样按同一订单号退券
+            pricingRiskRpcGateway.releaseCouponSafely(request.getCouponCode(), orderNo);
+            throw ex;
+        }
 
-        // 3. 原子防超卖扣减本地 MySQL 库存；若失败则通过 RPC 补偿释放已核销的优惠券
-        int updated = productMapper.deductStock(sku, request.getQuantity());
+        // 库存条件更新未命中（并发售罄）由下方补偿回补已核销的优惠券
         if (updated == 0) {
-            pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), "COMPENSATE-NO-STOCK");
+            pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), orderNo);
             throw new BizException(ErrorCode.INSUFFICIENT_STOCK, "商品库存不足: " + sku);
         }
 
-        String orderNo = generateOrderNo();
         Order order = new Order();
         order.setOrderNo(orderNo);
         order.setIdempotencyKey(normalizedKey);
@@ -136,6 +156,59 @@ public class OrderService {
 
         publishAfterCommit(order, "ORDER_CREATED");
         return orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getOrderNo, orderNo));
+    }
+
+    // 预览只读：即使风控拒绝或券不可用也返回 200 结论，不做任何写操作
+    public OrderPreviewResponse previewOrder(String userId, CreateOrderRequest request) {
+        int maxQty = properties.getRules().getMaxQuantityPerOrder();
+        if (request.getQuantity() > maxQty) {
+            throw new BizException(ErrorCode.QUANTITY_LIMIT_EXCEEDED,
+                    "单笔购买数量不能超过 " + maxQty);
+        }
+
+        String sku = request.getSku().trim();
+        Product product = productMapper.selectOne(new LambdaQueryWrapper<Product>().eq(Product::getSku, sku));
+        if (product == null) {
+            throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, "商品不存在: " + sku);
+        }
+        if (!"ON_SALE".equals(product.getStatus())) {
+            throw new BizException(ErrorCode.PRODUCT_OFF_SALE, "商品已下架: " + sku);
+        }
+        if (product.getStock() == null || product.getStock() < request.getQuantity()) {
+            throw new BizException(ErrorCode.INSUFFICIENT_STOCK, "商品库存不足: " + sku);
+        }
+
+        long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());
+        RiskCheckResponse risk = pricingRiskRpcGateway.checkRisk(RiskCheckRequest.builder()
+                .userId(userId)
+                .sku(sku)
+                .quantity(request.getQuantity())
+                .originalAmountCents(originalAmount)
+                .recent24hAmountCents(recentValidAmount(userId))
+                .build());
+        PricingCalculateResponse pricing = pricingRiskRpcGateway.calculatePrice(PricingCalculateRequest.builder()
+                .userId(userId)
+                .sku(sku)
+                .unitPriceCents(product.getPriceCents())
+                .quantity(request.getQuantity())
+                .couponCode(request.getCouponCode())
+                .dryRun(true)
+                .build());
+
+        return OrderPreviewResponse.builder()
+                .sku(sku)
+                .quantity(request.getQuantity())
+                .originalAmountCents(pricing.getOriginalAmountCents())
+                .discountAmountCents(pricing.getDiscountAmountCents())
+                .payableAmountCents(pricing.getPayableAmountCents())
+                .appliedCouponCode(pricing.getAppliedCouponCode())
+                .riskAllowed(risk.isAllowed())
+                .riskDecisionCode(risk.getDecisionCode())
+                .riskReason(risk.getReason())
+                // 旧版算价响应无 couponValid 字段，视为券有效
+                .couponValid(!Boolean.FALSE.equals(pricing.getCouponValid()))
+                .couponMessage(pricing.getCouponMessage())
+                .build();
     }
 
     public PageResult<Order> listOrders(String userId, String status, int page, int size) {
@@ -328,6 +401,11 @@ public class OrderService {
 
     private static boolean containsVipLock(String remark) {
         return remark != null && remark.contains(VIP_LOCKED_MARKER);
+    }
+
+    private long recentValidAmount(String userId) {
+        Long amount = orderMapper.sumRecentValidOrderAmountCents(userId, LocalDateTime.now().minusHours(24));
+        return amount == null ? 0L : amount;
     }
 
     private String generateOrderNo() {

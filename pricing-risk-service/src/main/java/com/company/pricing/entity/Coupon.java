@@ -17,7 +17,9 @@ public class Coupon {
     private Long minOrderCents;
     private Long discountCents;
     private Integer remainingCount;
+    private Integer perUserLimit;
     private String status;
+    private LocalDateTime expiresAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

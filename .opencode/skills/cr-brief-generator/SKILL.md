@@ -1,6 +1,6 @@
 ---
 name: cr-brief-generator
-description: "面向人类的《CR 导读卡》与本地交互式审阅台生成规范（供 java-reviewer 与 spec-dev 调用）。借鉴 ReviewDeck 的逻辑拆包与草稿批注理念，产出 cr-brief.md 与结构化 review-data.json，并由确定性 Python 脚本渲染成离线单文件 cr-review.html，支持行内批注与一键复制 AI 修改指令。"
+description: "面向人类的交互式 CR 审阅台与导读卡生成规范（供 java-reviewer MODE: NARRATE 与 spec-dev 调用）。LLM 仅输出 v3 结构化 review-data.json，由确定性脚本 reviewdeck_local.py 自动完成 Hunk 覆盖率校验、Java 完整方法与未改动上下文实读、git grep 真实影响面检索、Surefire XML 实证核验，并同步渲染 cr-review.html 与 cr-brief.md。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -8,48 +8,61 @@ metadata:
   inspired-by: neutree-ai/reviewdeck
 ---
 
-# 《CR 导读卡》与本地交互式审阅台生成规范
+# CR 导读台（`cr-review.html`）与导读卡（`cr-brief.md`）生成规范（v3）
 
-目标：让人类 Reviewer 既有一份可入库的精简文本摘要（`cr-brief.md`），又能直接在浏览器打开离线单文件 **`cr-review.html`**，按逻辑分组看 Diff、逐条采纳/忽略 AI 建议、在任意代码行点 `+` 提修改意见，并一键复制指令让 AI 定点修改。
+目标：让人在 AI 完成编码后，**只打开一个 `cr-review.html` 页面**就能看清：
+1. **先决断**：哪些未决问题、Coder 隐式决策、存量行为变化需要人拍板；
+2. **看全景与影响面**：一张可点击的全景调用图 + 脚本 `git grep` 查出的全仓真实调用点；
+3. **顺链路不遗忘**：按「实现导读（Walkthrough）」逐步顺着调用链看代码，每步有“为什么”旁白、未改动上下游上下文与一键展开完整方法；
+4. **信证据不盲信 AI**：区分 `🔒 脚本核验`（行号存在 + Surefire 实测通过）与 `🤖 AI 声明，未核验`。
 
-## 确定性渲染架构（严禁 LLM 手写 HTML 或手抄 Diff）
+## 确定性渲染架构（严禁 LLM 手写 HTML、Markdown 或手抄代码）
 
-1. **采集 Hunk 索引（主会话在派发 `java-reviewer` 前运行）**：
+1. **锁定基线（阶段 3 开始前执行一次）**：
+   ```bash
+   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
+     --repo . \
+     --out <CHANGE_DIR>/base.txt
+   ```
+2. **采集 Hunk 索引（每轮评审前执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
+     --base-file <CHANGE_DIR>/base.txt \
      --out <CHANGE_DIR>/diff-index.json \
      --summary <CHANGE_DIR>/diff-index.txt
    ```
-2. **评审编排（`java-reviewer` 只读完成）**：
-   - 读取 `<CHANGE_DIR>/diff-index.txt` 中的全部 Hunk 编号；
-   - 按 [`references/review-data-schema.md`](references/review-data-schema.md) 产出 `review-data.json`（只包含分组与 `hunks` 编号映射、AC 矩阵、`RULE.md` 合规台账、Focus Points 与行内 `findings`）；
-   - 按 [`references/cr-brief-template.md`](references/cr-brief-template.md) 同步产出 7 段式 `cr-brief.md` 正文。
-3. **确定性渲染 HTML（主会话在落盘 `review-data.json` 后运行）**：
+   - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`（即使只改了方法内部几行或跨多个方法修改），并嵌入完整新文件内容供 HTML 展开完整方法与上下 20 行上下文。
+3. **导读数据编排（`java-reviewer` 在 `MODE: NARRATE` 下完成）**：
+   - 读取 `<CHANGE_DIR>/design.md`、`spec.md`、`impl-summary.md`、`diff-index.txt` 与审计阶段确认的 findings/规范台账；
+   - 严格按 [`references/review-data-schema.md`](references/review-data-schema.md)（v3）**仅产出 `review-data.json`**；
+   - **不再手写 `cr-brief.md`**（避免写两遍造成漂移和 Token 浪费）。
+4. **确定性双产物渲染（主会话执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
+     --repo . \
      --index <CHANGE_DIR>/diff-index.json \
      --review <CHANGE_DIR>/review-data.json \
-     --out <CHANGE_DIR>/cr-review.html
+     --out <CHANGE_DIR>/cr-review.html \
+     --md <CHANGE_DIR>/cr-brief.md
    ```
-   脚本会自动校验 **100% Hunk 覆盖率**（若有遗漏 hunk 自动兜底归入独立分组），保证绝不漏审任何一行改动。
+   > 第 2 轮及以上额外加 `--prev-index <CHANGE_DIR>/diff-index.prev.json` 开启“仅看本轮新增改动”视图。
 
-## 内容编写要点（让人只看一页即可拍板 Go / No-Go）
+   脚本会自动完成 5 项确定性校验与增强：
+   - **100% Hunk 覆盖率**：漏分组 Hunk 自动兜底；
+   - **未改动上下文实读**：读取 `steps[].context` 指向的仓库真实代码行（禁止 LLM 手抄）；
+   - **真实影响面检索**：对 `impactAnalysis[].symbol` 执行 `git grep -n`，产出全仓真实生产/测试调用点清单；
+   - **实证分级核验**：校验所有 `file:line` 边界 + 解析 `**/target/surefire-reports/TEST-*.xml`，给失败模式、AC 矩阵、设计决策打上 `🔒 脚本核验` / `🤖 AI 声明` / `⚠️ 异常` 标记；
+   - **同步输出 `cr-brief.md`**：结构参见 [`references/cr-brief-template.md`](references/cr-brief-template.md)。
 
-1. **按「存量影响面 + 业务功能垂直切片」分组（取代机械按技术分层）**：
-   - `reviewdeck_local.py index` 已自动对 Java 类连续多方法大 Hunk 按方法边界拆分子 Hunk（标记为 `Class#method`）。
-   - 若本次改动包含多个子功能（如“退款”与“时间线”），**必须按业务功能做垂直切片**，把同一个类（如 `OrderService.java`、`OrderController.java`、`OrderServiceTest.java`）中属于不同功能的子 Hunk 分别放入对应功能组！
-   - 推荐默认分组结构：
-     1. **`kind: "impact"` — 存量影响面与共享基础设施**（仅当修改了既有共享 DTO、存量方法、公共配置或公共 import/字段注入时设置，让 Reviewer 先确认不破坏老链路）；
-     2. **`kind: "feature"` — 功能 A（垂直切片）**：组内 `hunks` **严格按运行时调用链排序**（`Controller 入口 → 入参 DTO → 核心 Service/Mapper → 对应单测`），并填写 `flow` 调用链导览条与 `fileRoles` 文件角色标签（DTO/胶水标注 `defaultCollapsed: true` 方便一键折叠）；
-     3. **`kind: "feature"` — 功能 B（垂直切片）**：同上。
-   - **标题不加序号前缀**：`groups[].title` 不写 `1.`/`2.`（侧边栏会自动编号）。
-2. **必选：《失败模式表（`failureModes`）》— 老 Reviewer 视角**：
-   - 围绕本次改动直接回答“**线上出问题会怎样？**”，系统性列出 4~8 条典型故障场景（并发重复请求、参数/金额越界、越权访问、序列化/RPC/MQ 失败、历史脏数据、DB 异常回滚），写清**预期行为（状态码/回滚/无副作用）**与**验证证据（单测名 / 原子 SQL / `@Transactional` 行号）**。
-3. **必选：《存量影响面与回归涟漪（`impactAnalysis`）》**：
-   - 对本次修改到的每个存量共享 DTO、存量方法或存量配置，必须检索仓库列出波及的现有调用方、向后兼容性判断与回归验证状态（纯新增无存量影响时置空数组 `[]`）。
-4. **提炼人类重点复核清单（Focus Points）与精准行号绑定**：
-   - 挑出 2~4 个最需要人类结合业务经验拍板的点（附精确 `file` 与 `line`，支持一键跳转高亮）；
-   - `findings[].line`、`failureModes[].line`、`impactAnalysis[].line`、`ruleLedger[].line` 均填目标文件**新版本右侧实际行号**。
-5. **严格实证**：
-   - 所有文件路径、行号、Hunk 编号、测试类与门禁结果必须来自本次实际读取与命令输出；不在 `cr-brief.md` 或 `review-data.json` 中整段粘贴完整 Diff 原文。
+## 编写高质量 `review-data.json`（v3）的 6 条黄金原则
+
+1. **贯穿设计追溯链**：从 `design.md` 提取 `decisions[]`（`D-1..D-n`）与 `behaviorChanges[]`（`B-1..B-k`），从 `impl-summary.md` 提取 `implicitDecisions[]`（Coder 自行拍板的点），让首页「需要你决定的事」一目了然。
+2. **业务功能分组必须写 `steps[]`（实现导读 Walkthrough）**：
+   - 把复杂功能拆成 3~7 个线性步骤，每步写 **1~3 句“为什么这么写”旁白**（绝不复述代码字面意思），绑定对应 `hunks[]` 与关联编号 `refs: ["D-1", "AC-5"]`；
+   - 当某一步调用了**本次未改动但读懂逻辑必需**的关键方法（如补偿网关、取消订单原逻辑、全局异常处理器），在 `context[]` 中填 `{ label, file, startLine, endLine }`，脚本会自动读取真实源码附在该步下方；
+   - `flow[]` 用对象节点 `[{ label, step, status: "new"|"modified"|"reuse" }]` 绑定步骤号，让顶部固定导览条可点击并高亮当前所在位置。
+3. **存量影响面提供精确 `symbol`**：为每条 `impactAnalysis` 填准确符号（如 `PricingCalculateRequest`、`releaseCoupon`、`t_coupon`），由脚本通过 `git grep` 拉出全仓调用点，AI 专注写兼容性判断与回归结论。
+4. **保留前序回环已修复的 Finding**：第 2 轮及以后不要把第 1 轮修掉的 P0/P1 删掉，保留在 `findings[]` 中并设置 `fixedInLoop: true, fixedInRound: 1`，方便人类直接跳转核对修复质量。
+5. **诚实标注未实测项**：如 DDL 未连真实 MySQL、并发锁行为仅单测 mock，在 `failureModes` / `acMatrix` 中如实写明，脚本会将其标记为 `🤖 AI 声明，未核验` 提醒人工重点关注。
+6. **禁止大段代码粘贴与序号前缀**：`groups[].title` 不写 `1.`/`2.`；JSON 中严禁手抄 Diff 原文。
