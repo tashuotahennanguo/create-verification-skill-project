@@ -33,10 +33,10 @@
   ```bash
   mvn test-compile
   ```
-- 定向运行指定模块/指定单测（推荐在单 Task 闭环时使用）：
+- 定向运行指定模块/指定单测（推荐在单 Task 闭环时使用；因 `-am` 会连带构建无测试类的 `order-common`，必须附加 `-Dsurefire.failIfNoSpecifiedTests=false`，Windows PowerShell 下 `-D` 参数需加双引号）：
   ```bash
-  mvn -pl order-service -am test -Dtest=OrderServiceTest
-  mvn -pl pricing-risk-service -am test -Dtest=PricingRiskServiceTest
+  mvn -pl order-service -am test "-Dtest=OrderServiceTest" "-Dsurefire.failIfNoSpecifiedTests=false"
+  mvn -pl pricing-risk-service -am test "-Dtest=PricingRiskServiceTest" "-Dsurefire.failIfNoSpecifiedTests=false"
   ```
 - 端到端实测（可选，在 CR 通过后按需触发）：在 OpenCode 中执行 `/verify <目标功能或Controller>`，复用仓库已有的 `verify-order-hub` 底座。
 

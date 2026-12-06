@@ -18,17 +18,18 @@
        │    ⏸️【人工门禁】用户确认技术方案后才放行
        │
        ├─ 阶段 2：契约与任务拆解（主会话）
-       │    基于已确认的 design.md 生成 spec.md（精确契约+AC）与 tasks.md（分层原子任务）
+       │    基于已确认的 design.md 在 ai/ 子目录生成 spec.md（精确契约+AC）与 tasks.md（分层原子任务）
        │
-       ├─ 阶段 3：独立编码（@java-coder 子 Agent）
-       │    加载 java-spec-execution + java-anti-slop(Ponytail) + java-unit-testing
-       │    按 tasks.md 逐块实现 → 过 Maven 编译与单测门禁 → 输出 impl-summary.md
+       ├─ 阶段 3：独立编码（@java-coder 子 Agent，MODE: IMPLEMENT）
+       │    按阶段按需加载技能 → 故障预演 + 真 Red→Green → 过 Maven 门禁 → 写精简 ai/impl-summary.md
        │
-       └─ 阶段 4：独立代码评审 + 本地 CR 审阅台（@java-reviewer 只读子 Agent）
-            全新上下文 + 禁止改代码；确定性 Python 脚本先生成 diff-index.json
-            Checker 扫描 → Judge 上下文验真降噪
-            ├─ 发现 P0/P1 且回环 < 2 次 ──▶ 打回 @java-coder 修复并重跑验证
-            └─ 通过或达到熔断上限 ──▶ 输出 cr-brief.md + 单文件离线 cr-review.html
+       └─ 阶段 4：独立代码评审 + 按需 CR 审阅台（@java-reviewer 只读子 Agent）
+            全新上下文 + 禁止改代码；确定性 Python 脚本先生成 ai/diff-index.json
+            4.1 AUDIT（Checker 扫描 → Judge 反向验真）
+            ├─ 发现 P0/P1 且回环 < 2 次 ──▶ 打回 @java-coder（MODE: FIX）定点修复并复验
+            └─ 无 P0/P1 或达到熔断上限 ──▶ ⏸️ 汇报审计结论并询问用户是否生成 cr-review.html
+                 ├─ 用户确认需要 ──▶ 4.2 NARRATE + 确定性渲染 cr-review.html 与 cr-brief.md
+                 └─ 用户跳过 ──▶ 直接结束本次流程
 
        └─ 阶段 5（按需）：人工在 cr-review.html 提修改意见 → 一键复制粘贴回 OpenCode
             主会话派发 @java-coder 定点修改 + 重跑单测 → @java-reviewer 复验并刷新 cr-review.html
@@ -67,15 +68,17 @@ RULE.md / AGENTS.md                      # 团队硬规范与仓库入口指引�
 docs/specs/
 ├── README.md                            # 本流程说明
 ├── changes/
-│   └── <YYYYMMDD-slug>/                 # 每次需求的独立变更包
-│       ├── design.md                    # 给人看的技术方案
-│       ├── spec.md                      # 给 AI 与测试验收的精确契约
-│       ├── tasks.md                     # 分层原子任务清单与完成状态
-│       ├── impl-summary.md              # Coder 交付自述与确定性门禁结果
-│       ├── diff-index.json / .txt       # 确定性脚本生成的全量 Diff Hunk 索引
-│       ├── review-data.json             # Reviewer 输出的结构化分组与评审数据
-│       ├── cr-brief.md                  # Git 归档用精简 CR 导读卡
-│       └── cr-review.html               # 浏览器直接打开的交互式 CR 审阅台（支持一键复制修改指令）
+│   └── <YYYYMMDD-slug>/                 # 每次需求的独立变更包（顶层仅放给人看的产物）
+│       ├── design.md                    # 给人看的技术方案（阶段 1 人工拍板）
+│       ├── cr-review.html               # 交互式 CR 审阅台（阶段 4.2 经用户确认后按需生成）
+│       ├── cr-brief.md                  # Git 归档用精简 CR 导读卡（随审阅台同步渲染）
+│       └── ai/                          # AI 与脚本中间文件（人类日常无需关注）
+│           ├── spec.md                  # 给 AI 与测试验收的精确契约
+│           ├── tasks.md                 # 分层原子任务清单与勾选状态
+│           ├── impl-summary.md          # Coder 精简交接单（门禁实录 / 实现决策日志 / 修复对照）
+│           ├── base.txt                 # 锁定的 Git Diff 基线 SHA
+│           ├── diff-index.json / .txt   # 确定性脚本生成的全量 Diff Hunk 索引
+│           └── review-data.json         # Reviewer 输出的结构化导读 JSON（仅生成审阅台时产出）
 └── archive/                             # PR 合入后可归档到此处，防止文档腐烂
 ```
 

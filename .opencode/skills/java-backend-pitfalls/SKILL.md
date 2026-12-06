@@ -1,6 +1,6 @@
 ---
 name: java-backend-pitfalls
-description: "Java 后端共享排雷规则库（同时供 java-coder 交付前自检与 java-reviewer 审查引用）。为每条高频线上故障源分配唯一规则 ID（TX/SQL/CONC/SEC/JAVA），覆盖 Spring 事务、MyBatis/SQL、并发幂等与 RPC/MQ、接口安全及基础正确性。"
+description: "Java 后端共享排雷规则库（同时供 java-coder 交付前自检与 java-reviewer 审查引用）。为每条高频线上故障源分配唯一规则 ID（TX/SQL/CONC/SEC/JAVA），覆盖 Spring 事务、MyBatis/SQL、并发幂等与第三方容错降级、接口安全及性能/基础正确性。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -27,12 +27,13 @@ metadata:
 - **`PITFALL-SQL-03` 性能隐患**：循环内调用 Mapper 查询/更新（N+1 问题）；大表查询缺少命中索引的 `WHERE` 条件；未限制分页上限导致深分页/OOM；`SELECT *` 拉取无用大字段。
 - **`PITFALL-SQL-04` 空集合 `IN ()` 语法炸弹**：动态 SQL `<foreach>` 前未判断集合非空，传入空集合导致 SQL 语法报错。
 
-## 3. 并发、幂等与分布式容错（触及状态机 / RPC / MQ / 缓存时必查）
+## 3. 并发、幂等与分布式/第三方容错（触及状态机 / RPC / 第三方调用 / MQ / 缓存时必查）
 
 - **`PITFALL-CONC-01` 幂等缺失**：创建类写接口、退券/补偿接口、回调接口、MQ 消费者重复投递时是否会产生重复订单/重复扣款/重复回补（检查唯一索引或状态机条件更新幂等保护）。
 - **`PITFALL-CONC-02` 部分成功缺补偿**：跨服务调用（如先调 RPC 核销券再扣本地库存/写库）在后一步抛异常或超时响应丢失时，前一步是否有可靠补偿；且确定性业务拒绝路径不得误触发补偿。
 - **`PITFALL-CONC-03` 共享可变状态**：Spring 默认单例 Bean（Controller / Service / Component）中声明可变成员变量导致跨请求串数据；非线程安全对象（如 `SimpleDateFormat`）被共享。
 - **`PITFALL-CONC-04` 缓存一致性**：先更新 DB 还是先删缓存、事务未提交就删缓存、缓存穿透/空值处理不当。
+- **`PITFALL-CONC-05` 第三方依赖超时、隔离与弱依赖降级**：调用外部/第三方系统（HTTP / OpenFeign / SDK）必须显式配置连接与读取超时（防止慢响应占满 Tomcat 线程拖垮存量接口）；必须明确强/弱依赖——非核心弱依赖（通知、埋点、营销、辅助校验等）故障时须 `try-catch` 兜底降级并记录告警日志，绝不阻断本系统现有主流程；非幂等写调用禁止自动重试，重试必须限次并考虑慢依赖熔断/线程池隔离。
 
 ## 4. 接口安全、权限与入参边界（触及 Controller / Interceptor 时必查）
 
@@ -40,8 +41,9 @@ metadata:
 - **`PITFALL-SEC-02` 入参校验漏洞**：Controller 缺少 `@Valid` 导致 DTO 上的 JSR-303 注解未生效；字符串未 `trim` 导致空白字符绕过校验；数值未限制上下界（如负数、超大分页）。
 - **`PITFALL-SEC-03` 敏感信息泄露**：日志中明文打印 Token、密码、密钥或完整敏感个人信息；异常堆栈直接透出到接口响应体。
 
-## 5. Java 基础正确性（所有 Java 改动必查）
+## 5. Java 基础正确性与性能稳定性（所有 Java 改动必查）
 
 - **`PITFALL-JAVA-01` 空指针与数值溢出**：包装类型 `Long`/`Integer` 拆箱 NPE 或用 `==` 比较（超出 `-128~127` 失效，应使用 `Objects.equals`）；金额相乘/相加未使用 `Math.multiplyExact` / `Math.addExact` 或 `BigDecimal` 导致溢出/精度丢失；`SUM` 聚合未用 `COALESCE` 或 Java 未判 null；`Collectors.toMap` 未处理重复 key 或 null value。
 - **`PITFALL-JAVA-02` 资源泄漏**：`InputStream` / `Connection` / `Cursor` 未使用 `try-with-resources`。
-- **`PITFALL-JAVA-03` 异常吞噬与根因丢失**：捕获异常后静默返回 `null` / 默认值，或在转为 `BizException` 时未记录 `log.error(..., ex)` 也不保留 `cause` 导致线上无法排障。
+- **`PITFALL-JAVA-03` 异常吞噬与根因丢失**：捕获异常后静默返回 `null` / 默认值，或在转为 `BizException` 时未记录 `log.error(..., ex)` 也不保留 `cause` 导致线上无法排障（注：经明确设计的弱依赖降级必须记录 `log.warn/error` 与告警上下文，不得静默吞掉）。
+- **`PITFALL-JAVA-04` 批量无界与线程池滥用（性能与稳定性）**：批量查询、导入、导出或批量写库必须显式限制单次条数上限或分批处理，严禁将无界大集合一次性加载进内存引发 OOM；严禁使用 `Executors.newFixedThreadPool` / `newCachedThreadPool`（无界队列或无界线程风险），异步/并发任务须使用显式有界队列与拒绝策略的隔离线程池（`@Async` 须指定独立 Executor，避免拖垮默认线程池）。

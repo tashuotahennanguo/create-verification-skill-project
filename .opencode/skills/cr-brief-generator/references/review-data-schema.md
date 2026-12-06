@@ -50,7 +50,7 @@
       "decision": "算价抛 BizException 时仅对 RPC_CALL_FAILED 触发退券补偿，确定性业务拒绝不补偿",
       "why": "COUPON_INVALID/COUPON_EXHAUSTED 在下游已回滚，重复退券无意义且增 RPC 负担；读超时/响应丢失才可能下游已提交",
       "alternatives": "所有异常一律无条件调用幂等 releaseCouponSafely（更保守，但多一次无效 RPC）",
-      "source": "impl-summary.md"
+      "source": "ai/impl-summary.md"
     }
   ],
   "architectureGraph": {
@@ -178,7 +178,7 @@
 
 ## v3 关键字段说明
 
-- **`behaviorChanges[]` / `decisions[]` / `implicitDecisions[]`**：贯穿 `design.md` 与 `impl-summary.md` 的核心追溯与决策数据；首页“需要你决定的事”与“设计决策落地核对”直接消费这些字段。
+- **`behaviorChanges[]` / `decisions[]` / `implicitDecisions[]`**：贯穿 `design.md` 与 `ai/impl-summary.md` 的核心追溯与决策数据；首页“需要你决定的事”与“设计决策落地核对”直接消费这些字段。
 - **`architectureGraph`**：可选；传入 `nodes` (`col`, `row`, `status`: `new|modified|reuse`, `groupId`, `step`) 与 `edges` (`from`, `to`, `label`)，脚本渲染为可点击离线 SVG 全景调用图；若省略则脚本自动从 `groups` + `flow` 推导。
 - **`groups[].steps[]`**：Walkthrough 导读步骤数组。`narrative` 限 1~3 句只写 **Why**；`context[]` 仅传文件路径与起止行号，由脚本实读仓库源码（绝不手抄代码）；`hunks[]` 列出该步骤关联的 `diff-index.txt` 编号。
 - **`groups[].flow[]`**：推荐对象数组 `{ label, step, status }`（兼容旧版纯字符串数组），支持顶部 sticky 导览条点击跳转与当前步高亮。

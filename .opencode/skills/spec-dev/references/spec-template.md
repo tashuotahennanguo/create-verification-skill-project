@@ -66,4 +66,4 @@
 
 - 严格遵守 `CONSTITUTION.md`、`java-anti-slop`（`SLOP-01..06`）与 `java-backend-pitfalls`（`TX/SQL/CONC/SEC/JAVA`）：不新增多余抽象接口、不引入新 Maven 依赖、不改动任务范围外文件。
 - 所有写操作遵循既定事务与副作用时机（如 MQ 在 `afterCommit` 发送）。
-- 若实现中遇到 `spec.md` 未写死的细节需要自行取舍，必须在 `impl-summary.md` 的《实现决策日志》中如实记录。
+- 若实现中遇到 `ai/spec.md` 未写死的细节需要自行取舍，必须在 `ai/impl-summary.md` 的《实现决策日志》中如实记录。

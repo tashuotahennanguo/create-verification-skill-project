@@ -22,31 +22,31 @@ metadata:
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
      --repo . \
-     --out <CHANGE_DIR>/base.txt
+     --out <CHANGE_DIR>/ai/base.txt
    ```
 2. **采集 Hunk 索引（每轮评审前执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
-     --base-file <CHANGE_DIR>/base.txt \
-     --out <CHANGE_DIR>/diff-index.json \
-     --summary <CHANGE_DIR>/diff-index.txt
+     --base-file <CHANGE_DIR>/ai/base.txt \
+     --out <CHANGE_DIR>/ai/diff-index.json \
+     --summary <CHANGE_DIR>/ai/diff-index.txt
    ```
    - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`（即使只改了方法内部几行或跨多个方法修改），并嵌入完整新文件内容供 HTML 展开完整方法与上下 20 行上下文。
-3. **导读数据编排（`java-reviewer` 在 `MODE: NARRATE` 下完成）**：
-   - 读取 `<CHANGE_DIR>/design.md`、`spec.md`、`impl-summary.md`、`diff-index.txt` 与审计阶段确认的 findings/规范台账；
-   - 严格按 [`references/review-data-schema.md`](references/review-data-schema.md)（v3）**仅产出 `review-data.json`**；
+3. **导读数据编排（`java-reviewer` 在 `MODE: NARRATE` 下完成，经用户确认需要生成审阅台后执行）**：
+   - 读取 `<CHANGE_DIR>/design.md`、`ai/spec.md`、`ai/impl-summary.md`、`ai/diff-index.txt` 与审计阶段确认的 findings/规范台账；
+   - 严格按 [`references/review-data-schema.md`](references/review-data-schema.md)（v3）**仅产出 `review-data.json`**（由主会话落盘至 `<CHANGE_DIR>/ai/review-data.json`）；
    - **不再手写 `cr-brief.md`**（避免写两遍造成漂移和 Token 浪费）。
 4. **确定性双产物渲染（主会话执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
      --repo . \
-     --index <CHANGE_DIR>/diff-index.json \
-     --review <CHANGE_DIR>/review-data.json \
+     --index <CHANGE_DIR>/ai/diff-index.json \
+     --review <CHANGE_DIR>/ai/review-data.json \
      --out <CHANGE_DIR>/cr-review.html \
      --md <CHANGE_DIR>/cr-brief.md
    ```
-   > 第 2 轮及以上额外加 `--prev-index <CHANGE_DIR>/diff-index.prev.json` 开启“仅看本轮新增改动”视图。
+   > 第 2 轮及以上额外加 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json` 开启“仅看本轮新增改动”视图。
 
    脚本会自动完成 5 项确定性校验与增强：
    - **100% Hunk 覆盖率**：漏分组 Hunk 自动兜底；
@@ -57,7 +57,7 @@ metadata:
 
 ## 编写高质量 `review-data.json`（v3）的 6 条黄金原则
 
-1. **贯穿设计追溯链**：从 `design.md` 提取 `decisions[]`（`D-1..D-n`）与 `behaviorChanges[]`（`B-1..B-k`），从 `impl-summary.md` 提取 `implicitDecisions[]`（Coder 自行拍板的点），让首页「需要你决定的事」一目了然。
+1. **贯穿设计追溯链**：从 `design.md` 提取 `decisions[]`（`D-1..D-n`）与 `behaviorChanges[]`（`B-1..B-k`），从 `ai/impl-summary.md` 提取 `implicitDecisions[]`（Coder 自行拍板的点），让首页「需要你决定的事」一目了然。
 2. **业务功能分组必须写 `steps[]`（实现导读 Walkthrough）**：
    - 把复杂功能拆成 3~7 个线性步骤，每步写 **1~3 句“为什么这么写”旁白**（绝不复述代码字面意思），绑定对应 `hunks[]` 与关联编号 `refs: ["D-1", "AC-5"]`；
    - 当某一步调用了**本次未改动但读懂逻辑必需**的关键方法（如补偿网关、取消订单原逻辑、全局异常处理器），在 `context[]` 中填 `{ label, file, startLine, endLine }`，脚本会自动读取真实源码附在该步下方；

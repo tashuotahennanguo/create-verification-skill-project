@@ -3,7 +3,7 @@
 reviewdeck_local.py (v3) — 零第三方依赖的本地交互式 Java Spec CR 审阅台与导读卡生成器（Python 3 标准库）
 
 核心能力：
-1. init-base 子命令：锁定当前 Git HEAD 到 <CHANGE_DIR>/base.txt，防止中途提交导致 Diff 基线漂移。
+1. init-base 子命令：锁定当前 Git HEAD 到 <CHANGE_DIR>/ai/base.txt，防止中途提交导致 Diff 基线漂移。
 2. index     子命令：基于完整源码解析 Java 类/接口顶层方法结构，精准归属与拆分所有 Hunk（含仅修改方法内部
                      几行、跨多方法修改及接口抽象方法），自动识别胶水/导入 Hunk，并嵌入新版本全文以支持
                      离线「查看完整方法」与 GitHub 式上下 20 行展开。
@@ -1971,7 +1971,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             "decision": imd.get("decision") or "",
             "why": imd.get("why") or "",
             "alternatives": imd.get("alternatives") or "",
-            "source": imd.get("source") or "impl-summary.md",
+            "source": imd.get("source") or "ai/impl-summary.md",
         })
 
     # 7. 团队规范台账与 Focus Points 行号校验
@@ -2106,7 +2106,7 @@ def main() -> int:
     p_idx = sub.add_parser("index", help="采集 git diff + 未跟踪文件并生成带精确 Java 方法归属的 diff-index.json")
     p_idx.add_argument("--repo", default=".", help="Git 仓库根目录")
     p_idx.add_argument("--base", default=None, help="可选基准 commit/branch")
-    p_idx.add_argument("--base-file", default=None, help="可选基准文件路径（如 <CHANGE_DIR>/base.txt）")
+    p_idx.add_argument("--base-file", default=None, help="可选基准文件路径（如 <CHANGE_DIR>/ai/base.txt）")
     p_idx.add_argument("--out", required=True, help="输出 diff-index.json 路径")
     p_idx.add_argument("--summary", default=None, help="可选输出人类/LLM 可读的 diff-index.txt")
     p_idx.add_argument("--include-docs", action="store_true", help="包含 docs/specs 与 .opencode 目录")
@@ -3557,7 +3557,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!val || !val.trim()) return;
         STATE.humanComments.push({
           id: "H-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-          file: file || "impl-summary.md",
+          file: file || "ai/impl-summary.md",
           line: line || 1,
           snippet: `[隐式决策 ${id}] ${title}`.slice(0, 120),
           kind: "FIX",
@@ -4388,7 +4388,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const lines = [
       `请根据我在 CR 审阅台中确认的人工 Review 修改意见，执行 /spec-dev 阶段 5（人工 CR 定点修订）：`,
       `1. 派发 \`java-coder\` 按下方意见逐条定点修改代码并补齐回归单测，跑通 \`mvn test\`；`,
-      `2. 沿用 \`base.txt\` 刷新 diff-index（保留上一轮为 diff-index.prev.json），派发全新 \`java-reviewer\` 复验并重新渲染 \`cr-review.html\` 与 \`cr-brief.md\`。`,
+      `2. 沿用 \`ai/base.txt\` 刷新 diff-index（保留上一轮为 ai/diff-index.prev.json），派发全新 \`java-reviewer\` 复验并重新渲染 \`cr-review.html\` 与 \`cr-brief.md\`。`,
       ""
     ];
     if (DATA.meta.changeDir) lines.push(`### 变更目录\n- \`${DATA.meta.changeDir}\`\n`);

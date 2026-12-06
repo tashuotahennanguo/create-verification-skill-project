@@ -2,7 +2,7 @@
 
 > 按 Java 依赖顺序自底向上执行。`java-coder` 每完成一个任务立即运行对应验证命令，通过后将 `[ ]` 更新为 `[x]`。
 >
-> **分批派发规则**：当总任务数 `> 5` 或跨 2 个及以上微服务模块时，按下方 `Phase` 分批派发独立的 `java-coder` 子会话（每批结束跑通定向编译/单测并更新勾选状态），防止单会话上下文过载导致后半程质量下降。
+> **分批派发规则**：当总任务数 `> 5` 或跨 2 个及以上微服务模块时，按下方 `Phase` 分批派发独立的 `java-coder` 子会话（每批结束跑通定向编译/单测、更新勾选状态并在 `ai/impl-summary.md` §3 写入《Phase 交接备忘》供下一批承接），防止单会话上下文过载导致后半程质量下降。
 
 ## 任务列表
 
@@ -42,7 +42,7 @@
 
 ## 最终交付门禁（所有任务完成后必跑）
 
-- [ ] 对照 `java-backend-pitfalls` 完成交付前自检（事务/SQL/并发/安全/溢出）
-- [ ] 全量编译与单元测试通过（`mvn test`，保留 `target/surefire-reports/*.xml` 供 CR 审阅台实证核验）
-- [ ] 检查 `git diff --stat`，确认无任务范围外改动与多余依赖变更
-- [ ] 生成 `<CHANGE_DIR>/impl-summary.md`（含《设计决策落地映射》与《实现决策日志》）
+- [ ] 对照 `java-backend-pitfalls` 完成交付前自检（事务/SQL/并发/安全/溢出；改表时核对 Entity/Mapper/init.sql/migration 四方一致）
+- [ ] 全量编译与单元测试通过（`mvn test`，0 失败 0 错误 0 跳过，保留 `target/surefire-reports/TEST-*.xml` 供 CR 审阅台实证核验）
+- [ ] 检查 `git status --short`（含新增 untracked 文件）与 `git diff --stat`，确认无范围外改动、无多余依赖、未修改 `design.md`/`ai/spec.md`/`ai/base.txt`
+- [ ] 按 `impl-summary-template.md` 写入精简 `<CHANGE_DIR>/ai/impl-summary.md`（门禁实录、《实现决策日志》、未验证项及按需的 Phase/Fix 记录）

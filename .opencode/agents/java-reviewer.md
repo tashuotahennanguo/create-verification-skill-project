@@ -35,7 +35,7 @@ permission:
 
 ### 审查输入
 - 按 `java-spec-execution` §1 规则自动发现仓库与受影响模块的团队规范；
-- `<CHANGE_DIR>/design.md`、`spec.md`、`tasks.md`、`impl-summary.md`、`diff-index.txt`；
+- `<CHANGE_DIR>/design.md`、`ai/spec.md`、`ai/tasks.md`、`ai/impl-summary.md`、`ai/diff-index.txt`；
 - 若 `round >= 2`：上一轮已确认的问题清单（优先逐条核销旧问题 `FIXED` / `UNRESOLVED`，再仅对本轮新增改动 Hunk 扫描新的 P0/P1）；
 - 通过只读 `git diff` / 源码读取完整类与上下游调用方。
 
@@ -53,7 +53,7 @@ permission:
 1. `cr-brief-generator` — 阅读 `SKILL.md` 与 `references/review-data-schema.md`（v3）。
 
 ### 输入
-- `<CHANGE_DIR>/design.md`、`spec.md`、`impl-summary.md`、`diff-index.txt`；
+- `<CHANGE_DIR>/design.md`、`ai/spec.md`、`ai/impl-summary.md`、`ai/diff-index.txt`；
 - 审计阶段最终确认的 `VERDICT`、未决 findings、前序已修复 findings（标 `fixedInLoop: true, fixedInRound: <k>`）与团队规范合规台账。
 
 ### 返回格式（`MODE: NARRATE`）

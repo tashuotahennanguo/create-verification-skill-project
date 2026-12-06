@@ -1,6 +1,6 @@
 ---
 name: java-anti-slop
-description: "基于 Ponytail 的 Java 克制编码与去 AI 味规范（供 java-coder 编码时遵守，也供 java-reviewer 做 Slop 审计对照，提供 SLOP-01..06 规则 ID）。通过 7 阶最少代码决策梯、贴合原仓风格与信任边界分级防御，消除过度抽象、重复造轮子与啰嗦废话注释。"
+description: "基于 Ponytail 的 Java 克制编码与去 AI 味规范（供 java-coder 编码时遵守，也供 java-reviewer 做 Slop 审计对照，提供 SLOP-01..06 规则 ID）。通过 7 阶最少代码决策梯、贴合原仓风格与信任边界分级防御，消除过度抽象、重复造轮子与不必要改动。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -26,15 +26,15 @@ metadata:
 
 ## 2. 消除典型 Java “AI 味”的 6 条正向习惯（`SLOP-01..06`）
 
-1. **`SLOP-01` 贴合同包原仓画风**：动笔前先读 1~2 个同包相邻类，沿用相同的分层结构（例如本仓直接写具体 `@Service` 类，就不强行套 `Service` + `ServiceImpl`）、相同的集合遍历风格、相同的日志占位符与构造注入方式。
-2. **`SLOP-02` 单实现直接写具体类**：只有一个业务实现时直接写清晰的具体类与方法，不提前套用 `Strategy` / `AbstractHandler` / `Factory` 等重型模式，不为仅调用一次的 3 行逻辑建独立 `Converter` / `Helper` / `Validator` 类。
-3. **`SLOP-03` 注释只写“为什么（Why）”**：省略所有复述代码行为的步骤注释（如“校验参数”“查询订单”“返回结果”）；仅在业务隐性约定、并发/事务坑点、外部协议特例或刻意妥协处写单行注释。若有已知上限的务实捷径，统一标注：
+1. **`SLOP-01` 贴合同包原仓画风**：动笔前先读 1~2 个同包相邻类，严格沿用仓库既有的分层结构（如 `CONSTITUTION.md` 或原仓约定使用 `Service + ServiceImpl` 或具体 `@Service` 类，一律跟随原仓）、集合遍历风格、日志占位符与构造注入方式。
+2. **`SLOP-02` 拒绝无复用场景的重型设计模式**：除团队规范或原仓既有分层约定外，不提前套用 `Strategy` / `AbstractHandler` / `Factory` 等重型模式，不为仅调用一次的 3 行逻辑建独立 `Converter` / `Helper` / `Validator` 类。
+3. **`SLOP-03` 务实捷径显式标注**：方法与接口注释严格遵循所在仓库的 `CONSTITUTION.md` / `RULE.md` 规范；若实现中存在已知上限的务实捷径，统一使用如下单行标记便于后续演进与审计：
    ```java
    // shortcut: <当前限制>, <何时需要升级>
    ```
 4. **`SLOP-04` 信任边界严防，内部链路简洁**：
-   - **信任边界**（Controller 入参、外部 RPC 响应、MQ 消费体、数据库可空历史列、权限归属）：做严密校验、trim/归一化与显式 `BizException`。
-   - **内部受控调用**（同服务 `private` 方法、已由 `@Valid` 或上游校验过的非空参数）：信任上游契约，直接处理业务，避免每层重复套叠无意义的 `if (x == null)`。
+   - **信任边界**（Controller 入参、**跨微服务内部 RPC Controller / 供远程调用的公共 Service 入口**、外部 RPC 响应、MQ 消费体、数据库可空历史列、权限归属）：做严密校验、判空、trim/归一化与显式 `BizException`（不可仅因调用方网关当前做了短路判空就省略入口保护）。
+   - **内部受控调用**（同服务 `private` 方法、已由 `@Valid` 或同进程上游校验过的非空参数）：信任上游契约，直接处理业务，避免每层重复套叠无意义的 `if (x == null)`。
 5. **`SLOP-05` 异常处理干净利落**：遵循仓库既有异常体系，业务失败直接抛出精确 `BizException(ErrorCode.XXX, ...)`，让全局异常处理器统一响应；保持异常上下文完整，保留底层根因堆栈。
 6. **`SLOP-06` 最小 Diff 原则**：同等正确性下选择改动行数最少、波及面最窄的写法；删减冗余代码优于堆砌补丁；不为了炫技把简单清晰的 `if`/`for` 强行改写成多层嵌套 `Stream`/`Optional`。
 

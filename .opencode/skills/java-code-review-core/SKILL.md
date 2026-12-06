@@ -14,9 +14,9 @@ metadata:
 
 ## 1. 采集变更视图与加载适用规范（只读）
 
-1. 读取 `<CHANGE_DIR>/diff-index.txt`，并按需执行只读 `git diff` / `git show` 与文件读取，获取完整变更与上下游调用方上下文。
+1. 读取 `<CHANGE_DIR>/ai/diff-index.txt`，并按需执行只读 `git diff` / `git show` 与文件读取，获取完整变更与上下游调用方上下文。
 2. **团队规范自动发现**：严格遵循 `java-spec-execution` §1.1 定义的规范路径与局部优先原则，提取本次变更命中的**适用规则清单**（保留原规则 ID 如 `[RULE-SEC-01]`；无 ID 时编号为 `R-01, R-02...` 并标注来源文件及行号）。
-3. 读取 `<CHANGE_DIR>/design.md`（核对 `D-n` / `B-n`）、`spec.md`、`tasks.md` 与 `impl-summary.md`（重点审阅其中的《实现决策日志》与门禁实录）；若编译/单测门禁缺失或失败，直接记为 **P0**。
+3. 读取 `<CHANGE_DIR>/design.md`（核对 `D-n` / `B-n`）、`ai/spec.md`、`ai/tasks.md` 与 `ai/impl-summary.md`（重点审阅其中的《实现决策日志》与门禁实录）；若编译/单测门禁缺失或失败，直接记为 **P0**。
 
 ## 2. 复审收敛协议（仅 `round >= 2` 适用）
 
@@ -32,8 +32,8 @@ metadata:
 
 1. **Spec 与决策一致性（Conformance）**：
    - 逐条核对 `design.md` 的 `D-n` / `B-n` 与 `spec.md` 的接口签名、DTO 校验注解、错误码、SQL 及 `AC-1..N` 是否完整兑现；
-   - 重点审阅 `impl-summary.md` 中的**《实现决策日志》**：Coder 自行拍板的点是否存在边界风险或与需求意图偏离；
-   - 检查是否存在未在 `tasks.md` 范围内的越界改动或私自新增 Maven 依赖。
+   - 重点审阅 `ai/impl-summary.md` 中的**《实现决策日志》**：Coder 自行拍板的点是否存在边界风险或与需求意图偏离；
+   - 检查是否存在未在 `ai/tasks.md` 范围内的越界改动或私自新增 Maven 依赖。
 2. **团队规范逐条审计台账（Rule Compliance Audit）**：
    - 对每条适用团队规范逐条核查，明确给出：`✅ 合规` / `❌ 违规（文件:行号）` / `➖ 不适用`，禁止笼统跳过。
 3. **Java 后端排雷（Correctness & Safety）**：
@@ -43,7 +43,7 @@ metadata:
    - 核对每条关键 `AC` 是否有对应单测（含 `@DisplayName("AC-x: ...")`）；
    - 识别镜像测试与假单测（无业务结果断言、仅 `verify(mock)` 不校验参数、异常/只读分支漏测 `verify(..., never())`）。
 5. **去 AI 味审计（Slop Audit）**：
-   - 对照 `java-anti-slop`（`SLOP-01..06`）排查多余抽象、重复造轮子、复述式废话注释、无意义内部判空或画风割裂。
+   - 对照 `java-anti-slop`（`SLOP-01..06`）排查多余抽象、重复造轮子、无意义内部判空或画风割裂（代码分层与注释规范一律以所在仓库的 `CONSTITUTION.md` / `RULE.md` 为准）。
 6. **存量影响面与失败模式推演**：
    - 对改动的存量共享 DTO / 公共方法 / 表结构，用 `git grep` 核实全仓调用方兼容性；
    - 推演并发竞态、越权、参数越界、外部依赖超时/失败、历史脏数据、DB 异常回滚时的真实行为；若高风险故障场景既无防护也无单测，直接记为 P0/P1。
