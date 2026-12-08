@@ -223,5 +223,5 @@
   - **`context[]`（宁缺毋滥）**：同方法内未改动代码由「查看完整方法」按钮承接，本次 Diff 已包含的新代码也不重复贴入；仅在需要对照**另一个未改动文件/方法**时才填，且 `label` 说明对照目的；
   - 单元测试 Hunk 归入所属业务组的 `group.hunks`，不单独建 `steps[]` 或 `flow[]`。
 - **`impactAnalysis[]`**：仅收录本次改动修改或波及的**存量老代码/老接口/老表**（纯新增接口/方法不收录）；每条须写清 `changeType`、`symbol`（供脚本 `git grep`）、`callerImpact`（受影响的调用方具体发生了什么变化）与 `actionRequired`（明确说明人/发布/联调后续要做什么，已在本 PR 同步处理完的写「✅ 无需你额外操作，…」）；`high`/`medium` 首页置顶，`low` 自动折叠。
-- **`failureModes[]`**：`expected`（或 `implementedDefense`）只写当前代码中**已经实现**的防御逻辑；若存在尚未覆盖的风险缺口，单独填 `gap` 字段；`tests` 写精确 `TestClass#testMethod` 供 Surefire 核验。
+- **`failureModes[]` / `acMatrix[]` / `decisions[].tests`**：`expected`（或 `implementedDefense`）只写当前代码中**已经实现**的防御逻辑；若存在尚未覆盖的风险缺口，单独填 `gap` 字段；因编码期不新增单测，对应 `tests` 字段按实际留空 `[]`（或仅填命中的存量回归测试名，严禁虚构不存在的测试名），`acMatrix[].test` 如实填写代码审计结果或待 `/verify` 项（如 `"代码审计确认，待 /verify 实测"`）。
 - **`findings[].fixedInLoop` + `fixedInRound` + `fixNote`**：保留前序轮次已修复问题，收纳在「验证与规范底账」页。

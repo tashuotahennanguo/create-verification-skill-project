@@ -1481,9 +1481,9 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
         sf_line += f" | reportTime={sf['reportTime']}"
     lines.append(sf_line)
     if sf["status"] == "STALE" and sf.get("staleFiles"):
-        lines.append(f"#   [WARN] STALE_TEST_REPORT: 源码晚于 Surefire XML -> {', '.join(sf['staleFiles'])}")
+        lines.append(f"#   [INFO] STALE_TEST_REPORT: 部分源码晚于既有 Surefire XML（不要求全量 mvn test，仅核对编译与定向存量测试） -> {', '.join(sf['staleFiles'])}")
     elif sf["status"] == "MISSING":
-        lines.append("#   [WARN] MISSING_TEST_REPORT: 未找到 target/surefire-reports/TEST-*.xml")
+        lines.append("#   [INFO] MISSING_TEST_REPORT: 未找到 target/surefire-reports/TEST-*.xml（若无关联存量单测可仅以编译门禁为准）")
     elif sf["status"] == "FAILED":
         lines.append("#   [ALERT] SUREFIRE_FAILED: 存在失败/错误/跳过单测，须阻断（P0）")
 
@@ -1492,7 +1492,7 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
         lines.append(f"# ContractLock: TAMPERED ({len(cl['violations'])} violations)")
         for v in cl["violations"]:
             lines.append(f"#   [ALERT] {v}")
-    else:
+    elif cl["status"] != "NOT_CONFIGURED":
         lines.append(f"# ContractLock: {cl['status']} (locked={len(cl['lockedFiles'])})")
 
     if precheck["pomModified"]:
@@ -1536,8 +1536,6 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
             for a in ac_cov
         ]
         lines.append(f"# AcDisplayNameCoverage: {', '.join(ac_tokens)}")
-    else:
-        lines.append("# AcDisplayNameCoverage: none detected in diff test files")
 
     fix_cov = precheck["fixTestCoverage"]
     if fix_cov:

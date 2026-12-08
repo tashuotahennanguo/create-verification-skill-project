@@ -1,6 +1,6 @@
 ---
 name: cr-brief-generator
-description: "面向人类的交互式 CR 审阅台与导读卡生成规范（供 java-reviewer MODE: NARRATE 与 spec-dev 调用）。LLM 仅输出 v3 结构化 review-data.json，由确定性脚本 reviewdeck_local.py 自动完成 Hunk 覆盖率校验、Java 完整方法与未改动上下文实读、git grep 真实影响面检索、Surefire XML 实证核验，并同步渲染 cr-review.html 与 cr-brief.md。"
+description: "独立按需生成交互式 CR 审阅台 cr-review.html 的专用技能（对应 /cr-html，已从 /spec-dev 主流程解耦，仅在用户主动需要可视化审阅台时调用）。自动采集 Diff Hunk 索引，派发只读 java-reviewer（MODE: NARRATE）输出 v3 结构化 review-data.json，再由确定性脚本 reviewdeck_local.py 渲染单文件离线 cr-review.html（含全景 SVG 图、业务链路走读、完整方法展开与一键复制修改指令）。"
 license: MIT
 compatibility: opencode
 metadata:
@@ -8,55 +8,50 @@ metadata:
   inspired-by: neutree-ai/reviewdeck
 ---
 
-# CR 导读台（`cr-review.html`）与导读卡（`cr-brief.md`）生成规范（v3）
+# 独立交互式 CR 审阅台生成器（`/cr-html` → `cr-review.html`）
 
-目标：让人在 AI 完成编码后，**2~3 分钟就能扫完 `cr-brief.md`，或打开 `cr-review.html` 零干扰完成拍板与代码走读**：
+本技能已从 `/spec-dev` 主流程独立解耦（`/spec-dev` 默认只产出面向团队快速验收的极简 `cr-review.md`）。当你想在浏览器中逐行可视化走读 Diff、查看可点击 SVG 全景图、展开完整方法或做行内批注时，随时单独调用 `/cr-html [变更目录]`（或本技能）生成离线 `cr-review.html`。
+
+核心设计原则：
 1. **先决断、不重复**：首页只放真正需要人拍板的事（未决发现 + Coder 隐式决策 + 需确认的存量变化），绝不把同一件事换几个板块反复讲；
-2. **异常优先、底账收纳**：全绿的 AC / 规范 / 失败模式 / 低风险兼容改动全部收进 HTML 独立「验证与规范底账」页或 MD 的 `<details>` 折叠附录，只把异常与待 `/verify` 项置顶露出；
-3. **图文并茂、顺链路不打断**：MD 自动渲染 Mermaid 全景调用图、HTML 渲染可点击 SVG 全景图；Walkthrough 步骤只写**生产代码业务链路**，单测由脚本自动剥离到组底折叠规格区；
+2. **异常优先、底账收纳**：全绿的 AC / 规范 / 失败模式 / 低风险兼容改动全部收进 HTML 独立「验证与规范底账」页，只把异常与待 `/verify` 项置顶露出；
+3. **图文并茂、顺链路不打断**：HTML 渲染可点击 SVG 全景图；Walkthrough 步骤只写**生产代码业务链路**，单测由脚本自动剥离到组底折叠规格区；
 4. **信证据不盲信 AI**：区分 `🔒 脚本核验`（行号存在 + Surefire 实测通过 + `git grep` 真实调用点）与 `🤖 AI 声明，未核验`。
 
-## 确定性渲染架构（严禁 LLM 手写 HTML、Markdown 或手抄代码）
+## 独立执行流程（严禁 LLM 手写 HTML 或手抄代码）
 
-1. **锁定基线与契约哈希（阶段 3 开始前执行一次）**：
-   ```bash
-   python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py init-base \
-     --repo . \
-     --out <CHANGE_DIR>/ai/base.txt
-   ```
-   - 同步写入 `<CHANGE_DIR>/ai/contract-lock.json` 锁定 `design.md` 与 `ai/spec.md` 的 SHA-256 哈希，防编码期误改契约。
-2. **采集 Hunk 索引与 0-Token 确定性预检（每轮评审前执行）**：
+0. **确定输出目录 `<CHANGE_DIR>`**：
+   - 若用户指定了 `<CHANGE_DIR>` 直接使用；否则优先取 `docs/specs/changes/` 下与当前 `git diff HEAD` 匹配的最近变更目录；若无对应 spec 目录（纯临时改动），默认输出到 `docs/specs/changes/ad-hoc-cr/`（中间文件放其 `ai/` 子目录）。
+1. **采集或刷新 Hunk 索引与确定性预检（默认基于当前 `HEAD`）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py index \
      --repo . \
-     --base-file <CHANGE_DIR>/ai/base.txt \
      --out <CHANGE_DIR>/ai/diff-index.json \
      --summary <CHANGE_DIR>/ai/diff-index.txt
    ```
-   > 第 2 轮及以上额外传入 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json`，脚本自动在 `diff-index.txt` 标注 `[CHANGED_THIS_ROUND]` 增量 Hunk。
-   - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`，嵌入完整新文件内容供 HTML 展开，并在 `diff-index.txt` 头部自动输出 **`PRECHECK` 确定性预检块**（变更规模分级 `FULL/SPLIT`、规范自动发现、Surefire XML 实测与时效校验、契约锁、内置与 `RULE.md` 自定义 `机检正则` 红线预扫、测试删行监控、`AC-x`/`Fix` 单测映射）。
-3. **导读数据编排（`java-reviewer` 在 `MODE: NARRATE` 下完成，经用户确认需要生成审阅台后执行）**：
-   - 读取 `<CHANGE_DIR>/ai/spec.md`、`ai/impl-summary.md`、`ai/diff-index.txt`（Standard Lane 附 `design.md`）与审计阶段确认的 findings/规范台账；
-   - 严格按 [`references/review-data-schema.md`](references/review-data-schema.md)（v3）**仅产出 `review-data.json`**（由主会话落盘至 `<CHANGE_DIR>/ai/review-data.json`）；
-   - **不再手写 `cr-brief.md`**（避免写两遍造成漂移和 Token 浪费）。
-4. **确定性双产物渲染（主会话执行）**：
+   > 若流程中途用户手动做过 commit，可按需补传 `--base <起始SHA>`；若存在前序 `<CHANGE_DIR>/ai/diff-index.prev.json` 可传入 `--prev-index` 标注本轮增量。
+   - 脚本使用完整源码解析 Java 类/接口顶层方法边界，精准标注每个 Hunk 的 `Class#method`，嵌入完整新文件内容供 HTML 展开，并在 `diff-index.txt` 头部输出 `PRECHECK` 块。
+2. **派发独立只读 `java-reviewer`（`MODE: NARRATE`）生成 `review-data.json`**：
+   - 传入 `<CHANGE_DIR>/ai/diff-index.txt`，以及存在的 `<CHANGE_DIR>/design.md`、`<CHANGE_DIR>/ai/spec.md`、`<CHANGE_DIR>/ai/impl-summary.md`、`<CHANGE_DIR>/cr-review.md`（如有，直接继承已确认的审计 findings 与 AC 核验结果，避免重复审计）；
+   - 要求加载本技能与 [`references/review-data-schema.md`](references/review-data-schema.md)（v3），**仅产出 `review-data.json`**，由主会话落盘至 `<CHANGE_DIR>/ai/review-data.json`；
+   - **严禁手写 HTML，且默认不覆盖团队已生成的 `<CHANGE_DIR>/cr-review.md`**。
+3. **确定性渲染离线 `cr-review.html`（主会话执行）**：
    ```bash
    python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py render \
      --repo . \
      --index <CHANGE_DIR>/ai/diff-index.json \
      --review <CHANGE_DIR>/ai/review-data.json \
-     --out <CHANGE_DIR>/cr-review.html \
-     --md <CHANGE_DIR>/cr-brief.md
+     --out <CHANGE_DIR>/cr-review.html
    ```
-   > 第 2 轮及以上额外加 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json` 开启“仅看本轮新增改动”视图。
+   > 若存在 `<CHANGE_DIR>/ai/diff-index.prev.json`，额外加 `--prev-index <CHANGE_DIR>/ai/diff-index.prev.json` 开启“仅看本轮新增改动”视图；仅当用户明确要求同时导出旧版导读卡时才加 `--md <CHANGE_DIR>/cr-brief.md`。
 
-   脚本会自动完成 6 项确定性校验与增强：
+   脚本会自动完成 5 项确定性校验与增强：
    - **100% Hunk 覆盖率 & 单测步骤自动分离**：漏分组 Hunk 自动兜底；纯测试 Hunk/步骤自动从业务 Walkthrough 剥离到组底折叠测试规格区；
    - **未改动上下文实读**：读取 `steps[].context` 指向的仓库真实代码行（禁止 LLM 手抄）；
    - **真实影响面检索**：对 `impactAnalysis[].symbol` 执行 `git grep -n`，产出全仓真实生产/测试调用点清单；
    - **实证分级核验**：校验所有 `file:line` 边界 + 解析 `**/target/surefire-reports/TEST-*.xml`，打上 `🔒 脚本核验` / `🤖 AI 声明` / `⚠️ 异常` 标记；
-   - **HTML 减噪分层**：拆分为「拍板总览（1.5~2 屏）」与独立「验证与规范底账」页，低风险兼容与全绿底账默认折叠；
-   - **同步输出极简 `cr-brief.md`**：自动由 `architectureGraph` 生成 Mermaid 全景图，正文精炼 4 段，全绿底账收进 `<details>`（结构见 [`references/cr-brief-template.md`](references/cr-brief-template.md)）。
+   - **HTML 减噪分层**：拆分为「拍板总览（1.5~2 屏）」与独立「验证与规范底账」页，低风险兼容与全绿底账默认折叠。
+4. **交付给用户**：直接给出 `<CHANGE_DIR>/cr-review.html` 本地路径，提示浏览器打开后即可查看全景图、逐行 Diff 与一键复制修改指令（粘贴回对话后可直接触发定点修复）。
 
 ## 编写高质量、低噪音 `review-data.json`（v3）的 8 条黄金原则
 

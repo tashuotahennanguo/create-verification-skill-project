@@ -1,6 +1,6 @@
 ---
 name: java-unit-testing
-description: "Java 单元测试编写规范（供 java-coder 编写高质量 JUnit 5 + Mockito + AssertJ 单测）。推行基于 Spec 先测后写、@DisplayName(\"AC-x: ...\") 自动化追溯标注、行为级与无副作用断言，杜绝镜像测试与假断言。"
+description: "Java 单元测试编写规范（供 /gen-tests 的 java-tester 子 Agent 或用户显式要求补齐单元测试时使用；/spec-dev 默认编码阶段的 java-coder 不加载本技能）。推行 JUnit 5 + Mockito + AssertJ 行为级与无副作用断言、@DisplayName(\"AC-x: ...\") 追溯标注，杜绝镜像测试与假断言。"
 license: MIT
 compatibility: opencode
 metadata:
