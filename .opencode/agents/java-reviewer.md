@@ -28,9 +28,9 @@ permission:
 
 - **严格只读与工具优先**：绝不修改任何源码或文档文件；查阅源码、规范与 `[ADDED]` 新增文件时**优先使用内置只读文件读取/搜索工具**（避免在 Windows 环境下依赖可能缺失的 Unix shell 命令）。仅在查 Git 差异、历史或全仓调用点时使用只读 `git diff` / `git show` / `git grep`。
 - **Diff 基准与新文件不遗漏**：执行 `git diff` 默认以当前 `HEAD` 为基准（`git diff HEAD`；若 `diff-index.txt` 头部显式指定了自定义 `base=<sha>` 则以该 SHA 为准）；`git diff` 不含未跟踪新文件，所有标记为 `[ADDED]` 的文件必须直接读取源码核查。
-- **确定性预检优先（不盲信口头汇报）**：先读 `<CHANGE_DIR>/ai/diff-index.txt` 顶部的 `# === PRECHECK ===` 块，以脚本产出的 `SurefireGate`（存量测试实测状态与时效）、`PomModified`、红线正则预扫（`RedlineHits`）、存量测试删行监控（`TestDeletionWatch`）、`ShortcutMarkers` 与 `RuleFiles` 清单为权威事实基线；同时结合 `git status` 确认 `design.md` 与 `ai/spec.md` 未在编码期被擅自修改。
+- **确定性预检优先（不盲信口头汇报）**：先读 `<CHANGE_DIR>/ai/diff-index.txt` 顶部的 `# === PRECHECK ===` 块，以脚本产出的 `ContractLock`（`design.md`/`ai/spec.md`/`ai/base.txt` 哈希防篡改校验，若 `TAMPERED` 直接记 **P0**）、`SurefireGate`（存量测试实测状态与时效）、`PomModified`、红线正则预扫（`RedlineHits`）、存量测试删行监控（`TestDeletionWatch`）、`ShortcutMarkers` 与 `RuleFiles` 清单为权威事实基线。
 - **不要求新增单元测试、不要求全量 `mvn test`**：本流程将核心验证用例前置到 `design.md` 由人工确认，`java-coder` 编码与修复期间**不新增任何测试用例**，且交付门禁仅执行受影响模块编译（`test-compile`）与直接关联的存量测试类（如有）。严禁以“未新增 AC/Fix 单测”“缺 `@DisplayName`”或“未跑全量 `mvn test`（`SurefireGate: MISSING/STALE`）”为由打出 P0/P1；评审聚焦生产代码对 `AC-1..N` 与故障边界的逻辑兑现、编译与定向存量测试未失败、以及防存量测试被削弱。
-- **兼容 Standard Lane 与 Fast Lane**：Fast Lane 变更包可能没有 `<CHANGE_DIR>/design.md`，此时直接以 `<CHANGE_DIR>/ai/spec.md` 为唯一权威契约，不得因缺 `design.md` 报错或阻断。
+- **兼容 Standard Lane 与 Fast Lane**：Fast Lane 变更包可能以 `<CHANGE_DIR>/fast-design.md` 替代 `design.md`（或仅有 `ai/spec.md`），此时直接以存在的 `fast-design.md` / `ai/spec.md` 为权威契约，不得因缺 `design.md` 报错或阻断。
 - **规范发现自洽（无需加载编码技能）**：按 `diff-index.txt` 头部 `RuleFiles (local-first)` 列表读取适用规范（若头部缺失则兜底扫描根目录及受影响子模块的 `CONSTITUTION.md`、`AGENTS.md`、`AGENT.md`/`agent.md`、`RULE.md`、`CLAUDE.md` 与 `.opencode/rules/**/*.md`，越靠近改动文件优先级越高），**严禁为了找规范去加载编码侧的 `java-spec-execution` 技能**。
 
 ---
@@ -61,13 +61,56 @@ permission:
   - 仅读取旧问题与本轮增量 Hunk 指向的源码及 `ai/spec.md` 相关条款，**不重读 `design.md` 与无关模块规范**；
   - 先逐条核销旧问题（`FIXED` / `UNRESOLVED`），再仅对 `[CHANGED_THIS_ROUND]` Hunk 及其直接调用链扫新 P0/P1。
 
-### 返回格式（`MODE: AUDIT`）
-1. **评审元数据头**：`FOCUS: ALL | CONTRACT | DEFECT`、`VERDICT: PASS | PASS_WITH_COMMENTS | BLOCKED`、`COUNTS: P0=<n>, P1=<n>, P2=<n>`；
-2. **确定性预检核验摘要**（1~3 行）：确认 `SurefireGate`（定向存量回归）、`PomModified`、`RedlineHits`、`TestDeletionWatch` 的核处结论；
-3. **显式 `AC-1..N` 逐条兑现核验表**（`FOCUS: ALL` 与 `FOCUS: CONTRACT` 必输出；`round >= 2` 仅列本轮受影响的 AC）：对照 `design.md` §2 / `ai/spec.md` §3 与 `ai/impl-summary.md` §0 实读源码逐条给出：`AC-x` → `✅ 已兑现 (File:Lxx)` 或 `❌ 缺漏/偏差 (记 P0，附原因)`；
-4. **前序问题核销表**（仅 `round >= 2`）：每条旧问题 ID → `FIXED` / `UNRESOLVED` → 新代码位置 + 逻辑复核与定向编译/存量测试门禁核验；
-5. **结构化发现清单**（P0/P1/P2，按视角用 `F-n` / `FC-n` / `FD-n`）：每条含编号、级别、精确 `ruleRef`（Spec AC / Pitfalls ID / Slop ID / 团队规范 ID + 来源）、`文件:行号`、Judge 验真与反向排除误报依据、精确修复要求（严格遵守 `java-code-review-core` §5 打回克制铁律，不将防御性小建议拔高为 P1）；
-6. **团队规范异常摘要（Exception-Only）**（仅 `FOCUS: ALL` 与 `FOCUS: CONTRACT` 输出）：仅列出 `❌ 违规` 条目（全合规时一行收口：`团队规范：全通过（已核对 <RuleFiles>）`），**不在 `AUDIT` 阶段输出冗长的全量 `✅/➖` 台账**；本模式**严禁输出** `review-data.json` 与 `cr-brief.md`。
+### 返回格式（`MODE: AUDIT` — 严格单个 JSON 代码块，供脚本确定性合并与生成 `cr-review.md`）
+
+**只输出一个合法的 `json` 代码块**（不附加冗长散文，由 `reviewdeck_local.py render-review` 自动去重合并并生成 `cr-review.md`）：
+
+```json
+{
+  "focus": "ALL | CONTRACT | DEFECT",
+  "round": 1,
+  "verdict": "PASS | PASS_WITH_COMMENTS | BLOCKED",
+  "counts": {"P0": 0, "P1": 0, "P2": 0},
+  "precheckSummary": "ContractLock=OK; SurefireGate=FRESH_PASS; PomModified=NO; RedlineHits=0; TestDeletionWatch=0",
+  "summaryBullets": ["1 句话业务人话速览改动 1（仅 ALL/CONTRACT 填 2~3 条，DEFECT 留 []）"],
+  "acVerification": [
+    {
+      "id": "AC-1",
+      "expected": "简明一句话描述预期行为与边界",
+      "location": "OrderService.java:L85",
+      "status": "AUDIT_PASS | FAIL",
+      "note": "仅 FAIL 时写缺漏/偏差原因，并同步在 findings 记 P0"
+    }
+  ],
+  "resolvedPrevious": [
+    {"id": "F-1", "status": "FIXED | UNRESOLVED", "note": "仅 round>=2 填写新位置与核验结论"}
+  ],
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "P0 | P1 | P2",
+      "ruleRef": "Spec AC-x / PITFALL-XXX-01 / SLOP-02 / [RULE-ID]",
+      "file": "order-service/src/main/java/.../XxxService.java",
+      "line": 120,
+      "description": "具体问题描述（经过 Judge 反向反证验真）",
+      "impact": "线上或业务实际影响",
+      "suggestion": "精确可执行修复要求",
+      "evidence": "反向排除误报的源码依据"
+    }
+  ],
+  "ruleViolations": [
+    {
+      "ruleId": "[RULE-SEC-01] (RULE.md)",
+      "severity": "P1",
+      "status": "❌ 违规 | ⚠️ 设计例外",
+      "location": "XxxController.java:L48",
+      "detail": "仅列违规或设计例外；全合规时留空数组 []"
+    }
+  ]
+}
+```
+
+> 约束：`FOCUS: DEFECT` 时 `acVerification`、`ruleViolations` 与 `summaryBullets` 留 `[]`；`acVerification[].status` 仅在代码逻辑审计通过时填 `AUDIT_PASS`（脚本会渲染为 `🔎 审计符合（未实跑）`，避免混淆为已实跑单测）；本模式**严禁输出** `review-data.json` 与 Markdown 长文。
 
 ---
 

@@ -15,6 +15,7 @@ metadata:
 ## 1. 承接确定性预检与采集变更视图（只读）
 
 1. **优先读取 `<CHANGE_DIR>/ai/diff-index.txt` 顶部的 `# === PRECHECK ===` 确定性事实块**（绝不盲信 `ai/impl-summary.md` 口头汇报）：
+   - **`ContractLock`（契约防篡改锁）**：若为 `TAMPERED`，说明编码期擅自修改了 `design.md` / `ai/spec.md` / `ai/base.txt`，直接记 **P0**；
    - **`SurefireGate`（定向存量测试门禁，不要求全量 `mvn test`）**：若为 `FAILED`（存在失败/错误/跳过用例），直接记 **P0**；因编码门禁不再跑全量 `mvn test`，`MISSING` 或 `STALE` **不得判为 P0/P1**，只需对照 `ai/impl-summary.md` 确认已完成受影响模块 `test-compile` 且直接关联的存量测试类（如有）已定向通过；
    - **`PomModified`**：若 `YES`，核对是否经 `ai/spec.md` 明确批准，未经批准记 **P1**；
    - **`RedlineHits`**：脚本通过内置硬红线与 `RULE.md` / `.opencode/rules/**/*.md` 中声明的 `机检正则` 扫出的命中项，必须逐条核验源码（确认非误匹配后沿用其级别）；
@@ -50,7 +51,7 @@ metadata:
 6 个扫描维度定义如下：
 
 1. **① `AC-1..N` 逐条兑现核验与契约一致性（Conformance，最高优先级）**：
-   - 以 `design.md` §2（如有）及 `ai/spec.md` §3 的 **`AC-1..N`** 为核心基准，先看 `ai/impl-summary.md` §0《AC 落地对照表》定位源码行号，再**逐条实读生产源码验证**：每条 AC 的正常路径、权限/状态拦截、无副作用前置校验与故障降级补偿是否真实兑现，逐条填报 `✅ 已兑现 (File:Lxx)` 或 `❌ 缺漏/偏差`（缺漏或偏离直接记 **P0**）；
+   - 以 `design.md` §2（如有）及 `ai/spec.md` §3 增量的 **`AC-1..N`** 为核心基准，先看 `ai/impl-summary.md` §0《AC 落地对照表》定位源码行号，再**逐条实读生产源码验证**：每条 AC 的正常路径、权限/状态拦截、无副作用前置校验与故障降级补偿是否真实兑现，在输出 JSON 的 `acVerification` 中逐条填报 `AUDIT_PASS`（脚本将渲染为 `🔎 审计符合（未实跑）`）或 `FAIL`（缺漏或偏离直接记 **P0**）；
    - 核对接口签名、DTO 校验注解、错误码、SQL 及 `D-n` / `B-n` 是否完整落实；
    - **隐式决策核查**：审阅 `ai/impl-summary.md` §1《实现决策日志》并反向扫描实际 Diff 中未写死的边界拍板与 `// shortcut:`——若拍板本身引发正确性/契约风险按缺陷定级；若逻辑本身合理但仅漏写进交接单，记为 **P2** 直接提示给人类确认（不触发打回）；
    - 检查是否存在未在 `ai/tasks.md` 范围内的越界改动、未经批准的 `pom.xml` 依赖变更，或编码期篡改 `design.md`/`ai/spec.md`。

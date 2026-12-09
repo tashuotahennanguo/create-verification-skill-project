@@ -49,7 +49,15 @@ metadata:
 ## 3. 处理 `java-tester` 回报并交付给用户
 
 - 若返回 **`STATUS: BUG_FOUND`**：立即向用户高亮展示失败用例与复现根因，询问是否派发 `java-coder`（`MODE: FIX`）修复生产代码后再重跑 `/gen-tests`；
-- 若返回 **`STATUS: DONE` / `STATUS: PARTIAL`**：用精炼中文汇报：
-  1. 新增/更新的测试文件路径与 Surefire 实测通过数；
-  2. `AC-1..N` 单测覆盖对照摘要；
-  3. **JaCoCo Diff 增量覆盖率实测结果**（增量行覆盖率、增量分支覆盖率、是否达到 80% 门禁，以及客观未覆盖行说明）。
+- 若返回 **`STATUS: DONE` / `STATUS: PARTIAL`**：
+  1. **自动回写 `<CHANGE_DIR>/cr-review.md`**（若存在 `<CHANGE_DIR>/cr-review.md`）：执行确定性回写脚本，将 §3 中已跑通单测的 AC 从 `🔎 审计符合（未实跑）` 升级为 `🧪 单测通过`，并在首屏与 §3 补充 JaCoCo Diff 增量覆盖率：
+     ```powershell
+     python .opencode/skills/cr-brief-generator/scripts/reviewdeck_local.py writeback-tests \
+       --review-md <CHANGE_DIR>/cr-review.md \
+       --coverage <CHANGE_DIR>/ai/diff-coverage.json \
+       --repo .
+     ```
+  2. 用精炼中文汇报：
+     - 新增/更新的测试文件路径与 Surefire 实测通过数；
+     - `AC-1..N` 单测覆盖对照摘要（及 `cr-review.md` 回写状态）；
+     - **JaCoCo Diff 增量覆盖率实测结果**（增量行覆盖率、增量分支覆盖率、是否达到 80% 门禁，以及客观未覆盖行说明）。

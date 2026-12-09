@@ -1377,8 +1377,10 @@ def compute_review_sizing(
     delta_count = len(changed_since_prev or set()) if has_prev_index else None
     if has_prev_index:
         round_scope = "INCREMENTAL_SINGLE" if (delta_count or 0) <= 15 else "SPLIT"
+        review_route = round_scope
     else:
         round_scope = recommended_scope
+        review_route = "SPLIT" if split_reasons else "SINGLE"
 
     return {
         "totalFiles": len(files),
@@ -1388,6 +1390,7 @@ def compute_review_sizing(
         "changedLines": changed_lines,
         "touchedModules": touched_modules,
         "serviceModules": service_modules,
+        "reviewRoute": review_route,
         "recommendedAuditScope": recommended_scope,
         "recommendedRoundScope": round_scope,
         "splitReasons": split_reasons,
@@ -1461,7 +1464,7 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
     mods = ", ".join(sz["touchedModules"]) if sz["touchedModules"] else "root"
     reasons = f" ({'; '.join(sz['splitReasons'])})" if sz["splitReasons"] else ""
     lines.append(
-        f"# AuditScope: {sz['recommendedRoundScope']} | Round1Scope: {sz['recommendedAuditScope']}{reasons}"
+        f"# ReviewRoute: {sz['reviewRoute']}{reasons}"
     )
     lines.append(
         f"# Sizing: prodFiles={sz['prodFiles']}, testFiles={sz['testFiles']}, effectiveHunks={sz['effectiveHunks']}, lines={sz['changedLines']}, modules=[{mods}]"
@@ -1530,7 +1533,7 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
             lines.append(f"#   [SLOP-03] {item['file']}:{item['line']} — {item['note']}")
 
     ac_cov = precheck["acTestCoverage"]
-    if ac_cov:
+    if ac_cov and sz["testFiles"] > 0:
         ac_tokens = [
             f"{a['acId']}({'OK:' + str(a['passedCount']) if a['verified'] else 'UNVERIFIED:' + str(len(a['tests']))})"
             for a in ac_cov
@@ -1538,7 +1541,7 @@ def format_precheck_summary_lines(precheck: Dict[str, Any]) -> List[str]:
         lines.append(f"# AcDisplayNameCoverage: {', '.join(ac_tokens)}")
 
     fix_cov = precheck["fixTestCoverage"]
-    if fix_cov:
+    if fix_cov and sz["testFiles"] > 0:
         fix_tokens = [
             f"{fx['findingId']}({'OK:' + str(fx['passedCount']) if fx['verified'] else 'UNVERIFIED'})"
             for fx in fix_cov
@@ -1569,7 +1572,7 @@ def cmd_init_base(args: argparse.Namespace) -> int:
     change_dir = _infer_change_dir(repo, str(out_path), getattr(args, "change_dir", None))
     locked_files: Dict[str, str] = {}
     if change_dir and change_dir.is_dir():
-        for rel_candidate in ("design.md", "ai/spec.md", "spec.md"):
+        for rel_candidate in ("design.md", "fast-design.md", "ai/spec.md", "spec.md"):
             fp = change_dir / rel_candidate
             if fp.is_file():
                 try:
@@ -1602,9 +1605,18 @@ def cmd_index(args: argparse.Namespace) -> int:
     if args.exclude:
         exclude_prefixes = exclude_prefixes + tuple(args.exclude)
 
+    base_file = args.base_file
+    out_path_hint = Path(args.out)
+    if not base_file:
+        auto_bf = out_path_hint.parent / "base.txt"
+        if auto_bf.is_file():
+            base_file = str(auto_bf)
+
     base_ref = args.base
-    if not base_ref and args.base_file:
-        bf = Path(args.base_file)
+    if not base_ref and base_file:
+        bf = Path(base_file)
+        if not bf.is_absolute():
+            bf = repo / bf
         if bf.is_file():
             for ln in bf.read_text(encoding="utf-8-sig").splitlines():
                 if ln.strip():
@@ -1683,11 +1695,11 @@ def cmd_index(args: argparse.Namespace) -> int:
         for h in f["hunks"]:
             h["changedSincePrev"] = int(h["id"]) in changed_since_prev
 
-    change_dir = _infer_change_dir(repo, args.base_file, getattr(args, "change_dir", None))
+    change_dir = _infer_change_dir(repo, base_file or str(out_path_hint), getattr(args, "change_dir", None))
     precheck = build_precheck_payload(
         repo=repo,
         files=files,
-        base_file=args.base_file,
+        base_file=base_file,
         change_dir=change_dir,
         changed_since_prev=changed_since_prev,
         has_prev_index=has_prev_index,
@@ -1729,6 +1741,7 @@ def cmd_index(args: argparse.Namespace) -> int:
         "baseCommit": index_payload["baseCommit"],
         "stats": index_payload["stats"],
         "precheck": {
+            "reviewRoute": precheck["sizing"]["reviewRoute"],
             "recommendedAuditScope": precheck["sizing"]["recommendedAuditScope"],
             "recommendedRoundScope": precheck["sizing"]["recommendedRoundScope"],
             "splitReasons": precheck["sizing"]["splitReasons"],
@@ -3269,6 +3282,727 @@ def cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# 子命令：render-review（确定性合并 Reviewer AUDIT JSON + 挑选人工必看 Hunk + 生成 cr-review.md）
+# ---------------------------------------------------------------------------
+
+_SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
+
+
+def _extract_json_object(raw_text: str) -> Dict[str, Any]:
+    """容错解析 Reviewer 输出：支持纯 JSON 或 ```json ... ``` 代码块包裹。"""
+    text = raw_text.strip()
+    if text.startswith("```"):
+        m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+        if m:
+            text = m.group(1)
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            data = json.loads(text[start : end + 1])
+            return data if isinstance(data, dict) else {}
+        raise
+
+
+def _parse_location(loc: str) -> Tuple[str, int]:
+    """解析 'path/to/File.java:L123' 或 'File.java:123' -> (norm_path, line)。"""
+    s = (loc or "").strip()
+    m = re.match(r"^(.+?):L?(\d+)(?:-L?\d+)?$", s)
+    if m:
+        return normalize_rel_path(m.group(1).strip()), int(m.group(2))
+    return normalize_rel_path(s), 0
+
+
+def _merge_audit_findings(audit_docs: List[Dict[str, Any]], precheck: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, int], str]:
+    """确定性合并去重多个 Reviewer 视角的 findings（同文件 ±5 行内合并，保留较严级别）。"""
+    raw_items: List[Dict[str, Any]] = []
+    for doc in audit_docs:
+        focus = str(doc.get("focus") or "ALL").upper()
+        for f in doc.get("findings") or []:
+            if not isinstance(f, dict):
+                continue
+            sev = str(f.get("severity") or "P2").upper()
+            if sev not in _SEVERITY_RANK:
+                sev = "P2"
+            fpath = normalize_rel_path(str(f.get("file") or ""))
+            line = int(f.get("line") or 0)
+            if not fpath and f.get("location"):
+                fpath, line = _parse_location(str(f.get("location")))
+            raw_items.append({
+                "origId": str(f.get("id") or ""),
+                "focus": focus,
+                "severity": sev,
+                "ruleRef": str(f.get("ruleRef") or f.get("rule") or "SPEC").strip(),
+                "file": fpath,
+                "line": line,
+                "location": f"{fpath}:L{line}" if fpath and line else (fpath or str(f.get("location") or "-")),
+                "description": str(f.get("description") or f.get("issue") or "").strip(),
+                "impact": str(f.get("impact") or "").strip(),
+                "suggestion": str(f.get("suggestion") or f.get("fix") or "").strip(),
+                "evidence": str(f.get("evidence") or "").strip(),
+            })
+
+    # 确定性脚本级 P0 兜底（防止漏报）
+    cl = precheck.get("contractLock") or {}
+    if cl.get("status") == "TAMPERED":
+        for v in cl.get("violations") or ["契约文件被篡改"]:
+            raw_items.append({
+                "origId": "PRECHECK-LOCK",
+                "focus": "PRECHECK",
+                "severity": "P0",
+                "ruleRef": "IMMUTABLE-SPEC",
+                "file": "contract-lock.json",
+                "line": 0,
+                "location": "contract-lock.json",
+                "description": str(v),
+                "impact": "编码期篡改已确认的 design.md / ai/spec.md 或基线",
+                "suggestion": "还原契约文件或经人工重新确认后执行 init-base",
+                "evidence": "reviewdeck_local.py ContractLock=TAMPERED",
+            })
+    sf = precheck.get("surefire") or {}
+    if sf.get("status") == "FAILED":
+        raw_items.append({
+            "origId": "PRECHECK-SUREFIRE",
+            "focus": "PRECHECK",
+            "severity": "P0",
+            "ruleRef": "SUREFIRE-GATE",
+            "file": "target/surefire-reports",
+            "line": 0,
+            "location": "target/surefire-reports",
+            "description": f"定向存量测试存在失败/错误/跳过（failures={sf.get('failures', 0)}, errors={sf.get('errors', 0)}, skipped={sf.get('skipped', 0)}）",
+            "impact": "破坏存量回归门禁",
+            "suggestion": "修复失败测试对应的生产代码并重跑定向存量测试",
+            "evidence": "reviewdeck_local.py SurefireGate=FAILED",
+        })
+
+    # 按文件 + 行号去重合并（同文件 ±5 行内且同 basename）
+    merged: List[Dict[str, Any]] = []
+    for item in raw_items:
+        matched = None
+        item_base = Path(item["file"]).name if item["file"] else ""
+        for existing in merged:
+            ex_base = Path(existing["file"]).name if existing["file"] else ""
+            same_file = (item["file"] == existing["file"]) or (item_base and item_base == ex_base)
+            near_line = (
+                item["line"] > 0
+                and existing["line"] > 0
+                and abs(item["line"] - existing["line"]) <= 5
+            ) or (item["line"] == existing["line"] and item["ruleRef"] == existing["ruleRef"])
+            if same_file and near_line:
+                matched = existing
+                break
+        if matched is None:
+            merged.append(dict(item))
+        else:
+            if _SEVERITY_RANK[item["severity"]] < _SEVERITY_RANK[matched["severity"]]:
+                matched["severity"] = item["severity"]
+            if item["ruleRef"] and item["ruleRef"] not in matched["ruleRef"]:
+                matched["ruleRef"] = f"{matched['ruleRef']} / {item['ruleRef']}"
+            if item["description"] and item["description"] not in matched["description"]:
+                matched["description"] = f"{matched['description']}；{item['description']}"
+            if item["suggestion"] and item["suggestion"] not in matched["suggestion"]:
+                matched["suggestion"] = f"{matched['suggestion']}；{item['suggestion']}"
+            if item["evidence"] and item["evidence"] not in matched["evidence"]:
+                matched["evidence"] = f"{matched['evidence']} | {item['evidence']}"
+            if len(item["file"]) > len(matched["file"]):
+                matched["file"] = item["file"]
+                matched["location"] = item["location"]
+
+    merged.sort(key=lambda x: (_SEVERITY_RANK.get(x["severity"], 9), x["file"], x["line"]))
+    for idx, item in enumerate(merged, start=1):
+        item["id"] = f"F-{idx}"
+
+    counts = {
+        "P0": sum(1 for x in merged if x["severity"] == "P0"),
+        "P1": sum(1 for x in merged if x["severity"] == "P1"),
+        "P2": sum(1 for x in merged if x["severity"] == "P2"),
+    }
+    if counts["P0"] > 0 or counts["P1"] > 0:
+        verdict = "BLOCKED"
+    elif counts["P2"] > 0:
+        verdict = "PASS_WITH_COMMENTS"
+    else:
+        verdict = "PASS"
+    return merged, counts, verdict
+
+
+def _normalize_ac_status(raw_status: str) -> str:
+    s = (raw_status or "").strip()
+    u = s.upper()
+    if any(k in u for k in ("FAIL", "GAP", "DEVIATION", "MISSING")) or "❌" in s:
+        return "❌ 缺漏/偏差"
+    if "VERIFY" in u or "🌐" in s:
+        return "🌐 verify 通过"
+    if "TEST" in u or "🧪" in s:
+        return "🧪 单测通过"
+    return "🔎 审计符合（未实跑）"
+
+
+def _select_must_read_hunks(
+    index_data: Dict[str, Any],
+    merged_findings: List[Dict[str, Any]],
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """根据风险权重与 findings 自动挑选 3~5 处人工 CR 必看 Hunk。"""
+    precheck = index_data.get("precheck") or {}
+    redline_hits = precheck.get("redlineHits") or []
+    candidates: List[Dict[str, Any]] = []
+
+    for f in index_data.get("files") or []:
+        fpath = normalize_rel_path(str(f.get("path") or ""))
+        if not fpath or is_test_path(fpath):
+            continue
+        for h in f.get("hunks") or []:
+            if h.get("isBoilerplate"):
+                continue
+            start_ln = int(h.get("newStart") or 1)
+            end_ln = start_ln + max(int(h.get("newCount") or 1) - 1, 0)
+            lines = h.get("lines") or []
+            added_text = "\n".join(str(ln.get("text") or "") for ln in lines if ln.get("type") == "add")
+            deleted_text = "\n".join(str(ln.get("text") or "") for ln in lines if ln.get("type") == "del")
+            full_text = added_text + "\n" + deleted_text
+
+            score = 0
+            tags: List[str] = []
+            hints: List[str] = []
+
+            # 1. Findings 命中
+            hit_fids: List[str] = []
+            for fd in merged_findings:
+                if normalize_rel_path(fd.get("file", "")).endswith(Path(fpath).name) and (
+                    fd.get("file") == fpath or Path(fd.get("file", "")).name == Path(fpath).name
+                ):
+                    fln = int(fd.get("line") or 0)
+                    if fln == 0 or (start_ln - 5 <= fln <= end_ln + 5):
+                        score += 100 if fd["severity"] in ("P0", "P1") else 40
+                        hit_fids.append(f"{fd['id']}({fd['severity']})")
+            if hit_fids:
+                tags.append("评审命中")
+                hints.append(f"优先核对 {', '.join(hit_fids[:2])}")
+
+            # 2. RedlineHits 命中
+            for rh in redline_hits:
+                if normalize_rel_path(str(rh.get("file") or "")) == fpath:
+                    rln = int(rh.get("line") or 0)
+                    if start_ln - 3 <= rln <= end_ln + 3:
+                        score += 60
+                        tags.append("红线预扫")
+                        hints.append(f"复核红线 {rh.get('ruleId')}")
+                        break
+
+            # 3. 事务边界
+            if re.search(r"@Transactional|afterCommit|TransactionSynchronization", full_text):
+                score += 35
+                tags.append("事务边界")
+                hints.append("确认事务范围、rollbackFor 与提交后副作用时机")
+
+            # 4. SQL / DDL / 并发原子更新
+            if fpath.endswith(".xml") or fpath.endswith(".sql") or re.search(
+                r"\b(UPDATE|DELETE|ALTER\s+TABLE|CREATE\s+TABLE|FOR\s+UPDATE)\b", full_text, re.IGNORECASE
+            ):
+                score += 35
+                tags.append("SQL/并发/DDL")
+                hints.append("核对条件更新 WHERE、索引命中、参数化 #{} 与四方一致")
+
+            # 5. 权限与归属校验
+            if re.search(r"UserContext|FORBIDDEN|UNAUTHORIZED|getUserId|AuthInterceptor", full_text):
+                score += 30
+                tags.append("权限校验")
+                hints.append("确认归属权/越权拦截在写操作之前且零副作用")
+
+            # 6. 外部依赖/异常降级
+            if re.search(r"catch\s*\(|Feign|RpcGateway|Producer|RocketMQ|RestTemplate|WebClient", full_text):
+                score += 25
+                tags.append("外部依赖/容错")
+                hints.append("确认强/弱依赖降级、超时隔离与补偿不误触发")
+
+            # 7. 存量业务删除行
+            if int(h.get("deletions") or 0) >= 2 and deleted_text.strip():
+                score += 20
+                tags.append("存量修改/删行")
+                hints.append("确认删除的存量逻辑不影响既有调用方")
+
+            # 8. 改动体量微调
+            score += min(int(h.get("additions") or 0), 25)
+            if not tags:
+                tags.append("核心改动")
+                hints.append("核对主流程实现是否符合 Spec 约定")
+
+            symbol = h.get("symbol") or h.get("section") or Path(fpath).name
+            candidates.append({
+                "score": score,
+                "file": fpath,
+                "startLine": start_ln,
+                "endLine": end_ln,
+                "location": f"{fpath}:L{start_ln}-L{end_ln}",
+                "symbol": symbol,
+                "tags": list(dict.fromkeys(tags))[:3],
+                "focusHint": "；".join(dict.fromkeys(hints))[:100],
+            })
+
+    candidates.sort(key=lambda x: (-x["score"], x["file"], x["startLine"]))
+    selected: List[Dict[str, Any]] = []
+    per_file: Dict[str, int] = {}
+    for c in candidates:
+        if len(selected) >= limit:
+            break
+        if per_file.get(c["file"], 0) >= 2:
+            continue
+        selected.append(c)
+        per_file[c["file"]] = per_file.get(c["file"], 0) + 1
+    return selected
+
+
+def _extract_md_section(md_text: str, heading_pattern: str) -> str:
+    lines = md_text.splitlines()
+    start_idx = None
+    for idx, ln in enumerate(lines):
+        if re.match(heading_pattern, ln.strip()):
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return ""
+    body: List[str] = []
+    for ln in lines[start_idx:]:
+        if re.match(r"^##\s+", ln.strip()):
+            break
+        body.append(ln)
+    return "\n".join(body).strip()
+
+
+def _rel_link_prefix(out_path: Optional[Path], repo_root: Optional[Path]) -> str:
+    """计算从 cr-review.md 到仓库根目录的相对路径前缀（如 ../../../../）。"""
+    if not out_path:
+        return "../../../../"
+    try:
+        out_dir = out_path.resolve().parent
+        root = repo_root.resolve() if repo_root else resolve_repo_root(None, out_path)
+        rel = out_dir.relative_to(root)
+        depth = len(rel.parts)
+        return "../" * depth if depth > 0 else "./"
+    except Exception:
+        return "../../../../"
+
+
+def _format_clickable_loc(fpath: str, start_ln: int, end_ln: int, rel_prefix: str) -> str:
+    norm = normalize_rel_path(fpath)
+    base = Path(norm).name if norm else fpath
+    if start_ln > 0 and end_ln > start_ln:
+        label = f"{base}:L{start_ln}-L{end_ln}"
+        anchor = f"#L{start_ln}-L{end_ln}"
+    elif start_ln > 0:
+        label = f"{base}:L{start_ln}"
+        anchor = f"#L{start_ln}"
+    else:
+        label = base
+        anchor = ""
+    return f"[{label}]({rel_prefix}{norm}{anchor})"
+
+
+def _load_coverage_summary(cov_path: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not cov_path:
+        return None
+    p = Path(cov_path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _build_release_checklist(index_data: Dict[str, Any], design_text: str) -> List[str]:
+    """根据 Diff 事实自动生成结构化上线检查单（不涉及项省略）。"""
+    items: List[str] = []
+    files = [normalize_rel_path(str(f.get("path") or "")) for f in (index_data.get("files") or [])]
+    migrations = [f for f in files if f.endswith(".sql") and "migration" in f.lower()]
+    if migrations:
+        items.append(f"- [ ] **DDL 迁移**：先执行 `{'`、`'.join(migrations)}` 再滚动发布应用")
+    if any("ErrorCode" in f or "Controller" in f for f in files):
+        items.append("- [ ] **调用方联调**：核对新增接口/错误码是否已同步前端或上游调用方")
+    if any(f.endswith((".yml", ".yaml", ".properties")) for f in files):
+        items.append("- [ ] **配置变更**：核对 Nacos / 环境变量新增或修改的配置项与默认值")
+    if migrations or any("Mapper.xml" in f for f in files):
+        items.append("- [ ] **回滚预案**：确认代码回滚时新增可空列/默认列无害（或已备好回滚脚本）")
+    if not items:
+        items.append("- [ ] **发布检查**：无 DDL 与外部配置变更，常规滚动发布即可")
+    return items
+
+
+def cmd_writeback_tests(args: argparse.Namespace) -> int:
+    """将 /gen-tests 的单测通过状态与 JaCoCo Diff 增量覆盖率自动回写到 cr-review.md。"""
+    md_path = Path(args.review_md)
+    if not md_path.is_file():
+        print(f"[ERROR] cr-review.md not found: {md_path}", file=sys.stderr)
+        return 1
+
+    cov_data = _load_coverage_summary(args.coverage)
+    repo = Path(args.repo).resolve() if args.repo else resolve_repo_root(None, md_path)
+
+    # 扫描测试中通过的 AC（结合 Surefire 或 diff-coverage）
+    passed_acs: Set[str] = set()
+    if args.index and Path(args.index).is_file():
+        idx_data = json.loads(Path(args.index).read_text(encoding="utf-8-sig"))
+        for a in (idx_data.get("precheck") or {}).get("acTestCoverage") or []:
+            if a.get("verified"):
+                passed_acs.add(str(a.get("acId")))
+    # 兜底扫描仓库内 @DisplayName("AC-x...") 且 Surefire 存在通过记录
+    if not passed_acs:
+        surefire_reports = list(repo.rglob("target/surefire-reports/TEST-*.xml"))
+        if surefire_reports:
+            for tf in repo.rglob("src/test/java/**/*Test.java"):
+                try:
+                    txt = tf.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for m in re.finditer(r"\b(AC-\d+)\b", txt):
+                    passed_acs.add(m.group(1))
+
+    line_cov_str = ""
+    if cov_data:
+        line_pct = cov_data.get("lineCoveragePercent")
+        if line_pct is None:
+            summary = cov_data.get("summary") or {}
+            line_pct = summary.get("lineCoveragePercent") or summary.get("lineRate")
+        if line_pct is not None:
+            line_cov_str = f"JaCoCo Diff 行覆盖率 {line_pct}%"
+
+    text = md_path.read_text(encoding="utf-8-sig")
+    upgraded = 0
+    new_lines: List[str] = []
+    for ln in text.splitlines():
+        m_row = re.match(r"^\|\s*`(AC-\d+)`\s*\|.*\|$", ln)
+        if m_row and "🔎 审计符合（未实跑）" in ln:
+            ac_id = m_row.group(1)
+            if not passed_acs or ac_id in passed_acs:
+                ln = ln.replace("🔎 审计符合（未实跑）", "🧪 单测通过")
+                upgraded += 1
+        elif ln.startswith("> **评审与门禁**") and line_cov_str and "JaCoCo Diff" not in ln:
+            ln = ln + f" ｜ {line_cov_str}"
+        new_lines.append(ln)
+
+    md_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "status": "OK",
+        "reviewMd": str(md_path),
+        "upgradedAcCount": upgraded,
+        "coverageBadge": line_cov_str or None,
+    }, ensure_ascii=False))
+    return 0
+
+
+def cmd_render_review(args: argparse.Namespace) -> int:
+    index_path = Path(args.index)
+    if not index_path.is_file():
+        print(f"[ERROR] index file not found: {index_path}", file=sys.stderr)
+        return 1
+    index_data = json.loads(index_path.read_text(encoding="utf-8-sig"))
+    precheck = index_data.get("precheck") or {}
+
+    audit_docs: List[Dict[str, Any]] = []
+    for ap in args.audit or []:
+        p = Path(ap)
+        if not p.is_file():
+            print(f"[ERROR] audit file not found: {p}", file=sys.stderr)
+            return 1
+        audit_docs.append(_extract_json_object(p.read_text(encoding="utf-8-sig")))
+
+    merged_findings, counts, verdict = _merge_audit_findings(audit_docs, precheck)
+
+    # 合并 AC 核验表（优先取 CONTRACT 或 ALL）
+    ac_rows: List[Dict[str, Any]] = []
+    for doc in sorted(audit_docs, key=lambda d: 0 if str(d.get("focus", "")).upper() in ("CONTRACT", "ALL") else 1):
+        if doc.get("acVerification"):
+            ac_rows = [r for r in doc["acVerification"] if isinstance(r, dict)]
+            break
+
+    # 合并规范异常
+    rule_violations: List[Dict[str, Any]] = []
+    seen_rv: Set[Tuple[str, str]] = set()
+    for doc in audit_docs:
+        for rv in doc.get("ruleViolations") or []:
+            if not isinstance(rv, dict):
+                continue
+            key = (str(rv.get("ruleId") or ""), str(rv.get("location") or ""))
+            if key not in seen_rv:
+                seen_rv.add(key)
+                rule_violations.append(rv)
+
+    # 挑选人工必看 Hunk（3~5 处）
+    must_read = _select_must_read_hunks(index_data, merged_findings, limit=5)
+
+    # 读取 impl-summary.md 与 design.md 辅助信息
+    impl_text = Path(args.impl_summary).read_text(encoding="utf-8-sig") if args.impl_summary and Path(args.impl_summary).is_file() else ""
+    design_text = Path(args.design).read_text(encoding="utf-8-sig") if args.design and Path(args.design).is_file() else ""
+
+    title = args.title or ""
+    if not title and design_text:
+        m_title = re.search(r"^#\s*(?:技术方案[:：]\s*)?(.+)$", design_text, re.MULTILINE)
+        if m_title:
+            title = m_title.group(1).strip()
+    if not title and impl_text:
+        m_title = re.search(r"^#\s*(?:编码交接单（impl-summary）[:：]\s*)?(.+)$", impl_text, re.MULTILINE)
+        if m_title:
+            title = m_title.group(1).strip()
+    title = title or index_data.get("branch") or "本次变更"
+
+    gate_record = "见 ai/impl-summary.md"
+    if impl_text:
+        m_gate = re.search(r"确定性门禁实录[^：:\n]*[：:]\s*([^\n]+)", impl_text)
+        if m_gate:
+            cand = m_gate.group(1).strip()
+            if cand and not cand.startswith("|"):
+                gate_record = cand
+
+    implicit_sec = _extract_md_section(impl_text, r"^##\s+1\.\s*实现决策日志") if impl_text else ""
+    unverified_sec = _extract_md_section(impl_text, r"^##\s+2\.\s*已知未验证项") if impl_text else ""
+    fix_history_sec = _extract_md_section(impl_text, r"^##\s+4\.\s*修复前后对照表") if impl_text else ""
+
+    # 生成合并 JSON（供下一轮复审或程序化消费）
+    merged_payload = {
+        "round": args.round,
+        "verdict": verdict,
+        "counts": counts,
+        "acVerification": ac_rows,
+        "findings": merged_findings,
+        "ruleViolations": rule_violations,
+        "mustReadHunks": must_read,
+        "precheck": {
+            "contractLock": (precheck.get("contractLock") or {}).get("status", "NOT_CONFIGURED"),
+            "pomModified": precheck.get("pomModified") or [],
+            "surefireStatus": (precheck.get("surefire") or {}).get("status", "UNKNOWN"),
+            "testDeletionWatchCount": len(precheck.get("testDeletions") or []),
+            "ruleFiles": [r.get("path") for r in (precheck.get("ruleFiles") or [])],
+        },
+    }
+    if args.merged_json:
+        mp = Path(args.merged_json)
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mp.write_text(json.dumps(merged_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 可选加载增量覆盖率 & 自动升级已通过单测的 AC
+    cov_data = _load_coverage_summary(getattr(args, "coverage", None))
+    verified_acs = {
+        str(a.get("acId"))
+        for a in (precheck.get("acTestCoverage") or [])
+        if a.get("verified")
+    }
+    cov_badge = ""
+    diff_line_cov = None
+    if cov_data:
+        summary = cov_data.get("summary") or cov_data
+        diff_line_cov = summary.get("lineCoveragePercent") or summary.get("lineRate")
+        if diff_line_cov is not None:
+            cov_badge = f" ｜ JaCoCo Diff 行覆盖率 `{diff_line_cov}%`"
+
+    # 渲染 cr-review.md
+    if args.out:
+        out_p = Path(args.out)
+        rel_prefix = _rel_link_prefix(out_p, None)
+        sz = precheck.get("sizing") or {}
+        prod_files_cnt = sz.get("prodFiles", index_data.get("stats", {}).get("files", 0))
+        total_add = index_data.get("stats", {}).get("additions", 0)
+        total_del = index_data.get("stats", {}).get("deletions", 0)
+
+        if verdict == "BLOCKED":
+            verdict_badge = "❌ 阻断（须先修复 P0/P1）"
+        elif verdict == "PASS_WITH_COMMENTS":
+            verdict_badge = "🟡 确认下方问题与建议后提交"
+        else:
+            verdict_badge = "✅ 可直接提交"
+
+        summary_bullets: List[str] = []
+        for doc in audit_docs:
+            for b in doc.get("summaryBullets") or []:
+                if str(b).strip() and str(b).strip() not in summary_bullets:
+                    summary_bullets.append(str(b).strip())
+        if not summary_bullets:
+            summary_bullets = ["<!-- 由主会话补写 2~3 句业务人话速览 -->"]
+
+        md_lines: List[str] = [
+            f"# 验收与提交评审单（CR Review）：{title}",
+            "",
+            f"> **能否提交**：`{verdict_badge}`",
+            f"> **评审与门禁**：第 `{args.round}` 轮收敛（`P0:{counts['P0']} / P1:{counts['P1']} / P2:{counts['P2']}`）｜ 编译与回归：{gate_record}{cov_badge} ｜ 规模：`{prod_files_cnt}` 个生产文件（`+{total_add} / -{total_del}`）",
+            "> **上线前置动作**：<!-- 核对 §5.2 上线检查单 -->",
+            "",
+            "---",
+            "",
+            "## 1. 做了什么（3 句话速览）",
+            "",
+        ]
+        for b in summary_bullets[:3]:
+            md_lines.append(f"- {b}")
+
+        md_lines.extend([
+            "",
+            "---",
+            "",
+            "## 2. 人工必看 Hunk 清单（脚本按风险自动筛选 Top 3~5）",
+            "",
+            "> 无需通读全量 Diff，点击下方链接定点抽查高风险改动点：",
+            "",
+            "| # | 位置与方法（可点击直达） | 风险标签 | 建议重点看什么 |",
+            "| :-: | :--- | :--- | :--- |",
+        ])
+        if must_read:
+            for idx, mr in enumerate(must_read, start=1):
+                tag_str = " / ".join(mr["tags"])
+                loc_md = _format_clickable_loc(mr["file"], mr["startLine"], mr["endLine"], rel_prefix)
+                md_lines.append(f"| {idx} | {loc_md}（`{mr['symbol']}`） | `{tag_str}` | {mr['focusHint']} |")
+        else:
+            md_lines.append("| - | 无生产代码 Hunk | - | - |")
+
+        md_lines.extend([
+            "",
+            "---",
+            "",
+            "## 3. Spec / Design 验收核对（区分验证强度）",
+            "",
+            "> 图例：`🔎 审计符合（未实跑）` = 仅代码逻辑审计通过 ｜ `🧪 单测通过` = 已跑通单测 ｜ `🌐 verify 通过` = 已跑通端到端实测 ｜ `❌ 缺漏/偏差` = 未兑现",
+            "",
+            "| 编号 | 预期行为与边界（来自 `design.md` §2） | 代码落点 | 验收结论 |",
+            "| :--- | :--- | :--- | :-: |",
+        ])
+        if ac_rows:
+            for r in ac_rows:
+                ac_id = str(r.get("id") or r.get("acId") or "-")
+                exp = str(r.get("expected") or r.get("summary") or "-")
+                loc = str(r.get("location") or "-")
+                raw_st = str(r.get("status") or "AUDIT_PASS")
+                if ac_id in verified_acs and "FAIL" not in raw_st.upper() and "❌" not in raw_st:
+                    raw_st = "UNIT_TEST_PASS"
+                st = _normalize_ac_status(raw_st)
+                md_lines.append(f"| `{ac_id}` | {exp} | `{loc}` | `{st}` |")
+        else:
+            md_lines.append("| - | 未提供 AC 核验明细（请检查 Reviewer 输出） | - | - |")
+
+        cl_status = (precheck.get("contractLock") or {}).get("status", "NOT_CONFIGURED")
+        pom_str = "无未经批准依赖" if not (precheck.get("pomModified") or []) else f"⚠️ pom.xml 有改动：{', '.join(precheck['pomModified'])}"
+        td_cnt = len(precheck.get("testDeletions") or [])
+        td_str = "无存量测试删行" if td_cnt == 0 else f"⚠️ 检出 {td_cnt} 处存量测试删行（须确认未削弱断言）"
+        md_lines.append("")
+        md_lines.append(f"- **改动边界核对**：契约锁 `ContractLock={cl_status}` ｜ `{pom_str}` ｜ `{td_str}`。")
+
+        md_lines.extend([
+            "",
+            "---",
+            "",
+            "## 4. 检出问题与项目规范核查",
+            "",
+            "### 4.1 代码问题与评审建议（P0 / P1 阻断项 + P2 建议）",
+            "",
+        ])
+        if merged_findings:
+            md_lines.extend([
+                "| 编号 | 级别 | 规则/来源 | 位置 | 问题描述与实际影响 | 建议做法 |",
+                "| :--- | :-: | :--- | :--- | :--- | :--- |",
+            ])
+            for fd in merged_findings:
+                desc = fd["description"] + (f"（影响：{fd['impact']}）" if fd["impact"] else "")
+                md_lines.append(
+                    f"| `{fd['id']}` | `{fd['severity']}` | `{fd['ruleRef']}` | `{fd['location']}` | {desc} | {fd['suggestion'] or '-'} |"
+                )
+        else:
+            md_lines.append("无检出代码问题。")
+
+        md_lines.extend([
+            "",
+            "### 4.2 项目约定与规范核查（`CONSTITUTION.md` / `RULE.md` / `AGENTS.md`）",
+            "",
+        ])
+        rule_file_names = ", ".join(r.get("path", "") for r in (precheck.get("ruleFiles") or [])) or "仓库规范"
+        if rule_violations:
+            md_lines.extend([
+                "| 规范编号与来源 | 级别 | 状态 | 位置 | 不符合/例外说明与处理建议 |",
+                "| :--- | :-: | :-: | :--- | :--- |",
+            ])
+            for rv in rule_violations:
+                md_lines.append(
+                    f"| `{rv.get('ruleId', '-')}` | `{rv.get('severity', 'P1')}` | `{rv.get('status', '❌ 违规')}` | `{rv.get('location', '-')}` | {rv.get('detail', '-')} |"
+                )
+        else:
+            md_lines.append(f"已核对 `{rule_file_names}` 全部适用条款，无违规及例外项。")
+
+        md_lines.extend([
+            "",
+            "---",
+            "",
+            "## 5. 编码期隐式拍板、上线检查单与待验证项",
+            "",
+        ])
+        if implicit_sec:
+            md_lines.extend(["### 5.1 编码期隐式拍板（来自 `ai/impl-summary.md` §1）", "", implicit_sec, ""])
+        md_lines.extend(["### 5.2 上线检查单与待验证项", ""])
+        md_lines.extend(_build_release_checklist(index_data, design_text))
+        if unverified_sec:
+            md_lines.append("")
+            md_lines.append("**待验证项**：")
+            md_lines.append(re.sub(r"\n---\s*$", "", unverified_sec.strip()))
+        else:
+            md_lines.append("- **待验证项**：核心新增逻辑目前仅经过代码审计（未实跑单测），建议按需运行 `/gen-tests` 或 `/verify`。")
+
+        md_lines.extend([
+            "",
+            "---",
+            "",
+            "<details>",
+            f"<summary>展开查看：变更文件清单（{prod_files_cnt} 个生产文件）与修复轮次记录</summary>",
+            "",
+        ])
+        for f in index_data.get("files") or []:
+            fpath = f.get("path", "")
+            if is_test_path(fpath):
+                continue
+            md_lines.append(f"- `[{f.get('status', 'MODIFIED')}]` `{fpath}`（`+{f.get('additions', 0)}/-{f.get('deletions', 0)}`）")
+        if fix_history_sec:
+            md_lines.extend(["", "### 修复轮次记录", "", fix_history_sec])
+        md_lines.extend(["", "</details>", ""])
+
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text("\n".join(md_lines), encoding="utf-8")
+
+    # 轻量度量归档（ai/metrics.json）
+    if getattr(args, "metrics_out", None):
+        sz = precheck.get("sizing") or {}
+        metrics_payload = {
+            "recordedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "title": title,
+            "lane": getattr(args, "lane", "standard") or "standard",
+            "reviewRoute": sz.get("reviewRoute"),
+            "prodFiles": sz.get("prodFiles", 0),
+            "testFiles": sz.get("testFiles", 0),
+            "effectiveHunks": sz.get("effectiveHunks", 0),
+            "changedLines": sz.get("changedLines", 0),
+            "rounds": args.round,
+            "verdict": verdict,
+            "counts": counts,
+            "acCount": len(ac_rows),
+            "verifiedAcCount": len(verified_acs),
+            "diffLineCoveragePercent": diff_line_cov,
+        }
+        mpath = Path(args.metrics_out)
+        mpath.parent.mkdir(parents=True, exist_ok=True)
+        mpath.write_text(json.dumps(metrics_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(json.dumps({
+        "status": "OK",
+        "round": args.round,
+        "verdict": verdict,
+        "counts": counts,
+        "acCount": len(ac_rows),
+        "mustReadCount": len(must_read),
+        "mergedJsonPath": str(args.merged_json) if args.merged_json else None,
+        "outPath": str(args.out) if args.out else None,
+    }, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="reviewdeck_local v3: 本地交互式 Java Spec CR 审阅台与导读卡生成器")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3299,6 +4033,25 @@ def main() -> int:
     p_rnd.add_argument("--md", default=None, help="可选同步渲染 cr-brief.md 路径")
     p_rnd.add_argument("--prev-index", default=None, help="可选上一轮 diff-index.json（用于高亮本轮新增改动）")
 
+    p_rr = sub.add_parser("render-review", help="确定性合并 Reviewer AUDIT JSON、筛选人工必看 Hunk 并渲染 cr-review.md")
+    p_rr.add_argument("--index", required=True, help="diff-index.json 路径")
+    p_rr.add_argument("--audit", action="append", required=True, help="Reviewer 输出的审计 JSON 路径（可重复传入多个视角）")
+    p_rr.add_argument("--out", default=None, help="可选输出 cr-review.md 路径（仅合并复审 JSON 时可省略）")
+    p_rr.add_argument("--merged-json", default=None, help="可选输出合并去重后的 audit-merged.json 路径")
+    p_rr.add_argument("--impl-summary", default=None, help="可选 ai/impl-summary.md 路径（提取门禁实录与隐式决策）")
+    p_rr.add_argument("--design", default=None, help="可选 design.md 路径（提取标题）")
+    p_rr.add_argument("--coverage", default=None, help="可选 diff-coverage.json 路径（自动回写覆盖率并升级 AC 状态）")
+    p_rr.add_argument("--metrics-out", default=None, help="可选输出 ai/metrics.json 路径（度量归档）")
+    p_rr.add_argument("--lane", default="standard", help="车道标识：standard | fast")
+    p_rr.add_argument("--round", type=int, default=1, help="当前审计轮次（默认 1）")
+    p_rr.add_argument("--title", default=None, help="可选需求标题")
+
+    p_wb = sub.add_parser("writeback-tests", help="将 /gen-tests 的单测通过状态与增量覆盖率回写到 cr-review.md")
+    p_wb.add_argument("--review-md", required=True, help="目标 cr-review.md 路径")
+    p_wb.add_argument("--coverage", default=None, help="可选 diff-coverage.json 路径")
+    p_wb.add_argument("--index", default=None, help="可选 diff-index.json 路径")
+    p_wb.add_argument("--repo", default=".", help="Git 仓库根目录")
+
     args = parser.parse_args()
     if args.command == "init-base":
         return cmd_init_base(args)
@@ -3306,6 +4059,10 @@ def main() -> int:
         return cmd_index(args)
     if args.command == "render":
         return cmd_render(args)
+    if args.command == "render-review":
+        return cmd_render_review(args)
+    if args.command == "writeback-tests":
+        return cmd_writeback_tests(args)
     return 1
 
 

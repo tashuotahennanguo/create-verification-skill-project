@@ -1,0 +1,20 @@
+{
+  "recordedAt": "2026-12-10 00:23:17",
+  "title": "商品安全库存 + 待支付订单超时失效 + 批量超时关单",
+  "lane": "standard",
+  "reviewRoute": null,
+  "prodFiles": 14,
+  "testFiles": 3,
+  "effectiveHunks": 78,
+  "changedLines": 669,
+  "rounds": 1,
+  "verdict": "PASS_WITH_COMMENTS",
+  "counts": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 4
+  },
+  "acCount": 8,
+  "verifiedAcCount": 19,
+  "diffLineCoveragePercent": null
+}

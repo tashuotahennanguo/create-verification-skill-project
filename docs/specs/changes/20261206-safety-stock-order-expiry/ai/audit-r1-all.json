@@ -1,0 +1,31 @@
+﻿{
+  "focus": "ALL",
+  "round": 1,
+  "verdict": "PASS_WITH_COMMENTS",
+  "counts": {"P0": 0, "P1": 0, "P2": 4},
+  "summaryBullets": [
+    "下单扣减与下单预览改为按 `stock - safety_stock` 计算可售量，后台人工调库 `adjustStock` 保持原语义（可击穿安全库存）。",
+    "新建待支付订单写入 `expires_at`（默认 +30 分钟），超时支付返 `409 ORDER_EXPIRED` 且近 24h 风控聚合自动释放额度；历史 `NULL` 单兼容不受影响。",
+    "新增 `POST /api/v1/orders/close-expired?limit=50`（1..200），逐笔独立事务 CAS 关单回补库存，事务提交后幂等退券并发 `ORDER_EXPIRED` 事件。"
+  ],
+  "acVerification": [
+    {"id": "AC-1", "expected": "下单按可售量扣减并落库 expiresAt；幂等重试完整带回 expiresAt", "location": "OrderService.java:L113", "status": "AUDIT_PASS"},
+    {"id": "AC-2", "expected": "建品 safetyStock 空落 0 / 传值落值；人工调库不受安全库存限制", "location": "ProductService.java:L58", "status": "AUDIT_PASS"},
+    {"id": "AC-3", "expected": "未超时/NULL 可付；已超时返 409 ORDER_EXPIRED、非法状态返 INVALID_ORDER_STATUS，失败零副作用", "location": "OrderService.java:L250", "status": "AUDIT_PASS"},
+    {"id": "AC-4", "expected": "预览超可售量直接抛 409 不调 RPC；safetyStock<0 或 limit 越界抛 400 零扫描", "location": "OrderService.java:L176", "status": "AUDIT_PASS"},
+    {"id": "AC-5", "expected": "近 24h 风控聚合在 SQL 内排除已过期待支付单，额度即时释放", "location": "OrderService.java:L444", "status": "AUDIT_PASS"},
+    {"id": "AC-6", "expected": "已核销券但扣减可售库存失败时，按 orderNo 幂等退券且不插订单", "location": "OrderService.java:L113", "status": "AUDIT_PASS"},
+    {"id": "AC-7", "expected": "批量关单仅 CAS 命中项回补库存，提交后退券并发 ORDER_EXPIRED；未命中零副作用", "location": "ExpiredOrderCloser.java:L22", "status": "AUDIT_PASS"},
+    {"id": "AC-8", "expected": "单笔关单异常隔离不中断整批；弱依赖退券/MQ 失败仅记日志不回滚已关单事务", "location": "OrderService.java:L265", "status": "AUDIT_PASS"}
+  ],
+  "findings": [
+    {"id": "F-1", "severity": "P2", "ruleRef": "[RULE-SEC-01]", "file": "order-service/src/main/java/com/company/orderhub/controller/OrderController.java", "line": 48, "description": "`close-expired` 挂在用户态前缀 `/api/v1/orders/**`，任意登录用户均可触发全站批量关单（D-6 接受 demo 语义）", "impact": "生产化存在越权面", "suggestion": "确认仅作内网/demo 备案，或迁至内部路径并加管理员鉴权"},
+    {"id": "F-2", "severity": "P2", "ruleRef": "PITFALL-CONC-05", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 290, "description": "逐笔同步退券 Feign 未配置显式短超时（默认读超时 60s）", "impact": "下游抖动且 limit=200 时占满请求线程", "suggestion": "为该 Feign 客户端补短 connect/read 超时（如 1s/3s）"},
+    {"id": "F-3", "severity": "P2", "ruleRef": "PITFALL-TX-02", "file": "order-service/src/main/java/com/company/orderhub/service/ExpiredOrderCloser.java", "line": 22, "description": "`closeOne` 使用默认 REQUIRED，逐笔独立提交隐式依赖调用方无事务", "impact": "后续若被事务方法复用将破坏单笔隔离", "suggestion": "显式改为 `@Transactional(propagation = REQUIRES_NEW, rollbackFor = Exception.class)`"},
+    {"id": "F-4", "severity": "P2", "ruleRef": "DEFENSIVE-CFG", "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java", "line": 149, "description": "`auto-cancel-minutes <= 0` 缺少校验", "impact": "配置误填会导致新订单创建即过期", "suggestion": "在配置属性加 `@Positive`"}
+  ],
+  "ruleViolations": [
+    {"ruleId": "[RULE-SEC-01] (RULE.md)", "severity": "P1", "status": "⚠️ 设计例外", "location": "OrderController.java:L48", "detail": "用户态接口须校验归属权，但 `close-expired` 为全站批量入口；因 design.md D-6 已拍板接受 demo 语义未打回，上线前确认是否加内网隔离"},
+    {"ruleId": "DDL 注释同步 (CONSTITUTION)", "severity": "P2", "status": "⚠️ 轻微遗漏", "location": "sql/init.sql", "detail": "`t_order_event_log.event_type` 列注释未补写 `ORDER_EXPIRED`，不影响运行"}
+  ]
+}
