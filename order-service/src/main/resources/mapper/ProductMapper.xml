@@ -25,4 +25,17 @@
         WHERE sku = #{sku}
     </update>
 
+    <update id="updateStatus">
+        UPDATE t_product
+        SET status = #{status}
+        WHERE sku = #{sku}
+    </update>
+
+    <select id="selectStatusCurrentRead" resultType="java.lang.String">
+        SELECT status
+        FROM t_product
+        WHERE sku = #{sku}
+        FOR SHARE
+    </select>
+
 </mapper>

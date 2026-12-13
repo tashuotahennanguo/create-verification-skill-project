@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS `t_product` (
   `price_cents` BIGINT NOT NULL COMMENT '单价（分）',
   `stock` INT NOT NULL DEFAULT 0 COMMENT '可用库存',
   `safety_stock` INT NOT NULL DEFAULT 0 COMMENT '安全库存（下单可售量 = stock - safety_stock）',
+  `per_user_limit` INT NOT NULL DEFAULT 0 COMMENT '单用户累计限购件数，0 表示不限购',
   `status` VARCHAR(32) NOT NULL DEFAULT 'ON_SALE' COMMENT '状态: ON_SALE, OFF_SALE',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS `t_order` (
   UNIQUE KEY `uk_order_no` (`order_no`),
   UNIQUE KEY `uk_user_idempotency` (`user_id`, `idempotency_key`),
   KEY `idx_order_user_status` (`user_id`, `status`, `created_at`),
-  KEY `idx_order_status_expires` (`status`, `expires_at`)
+  KEY `idx_order_status_expires` (`status`, `expires_at`),
+  KEY `idx_order_user_sku_status` (`user_id`, `sku`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';
 
 CREATE TABLE IF NOT EXISTS `t_order_event_log` (

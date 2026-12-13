@@ -23,4 +23,7 @@ public class CreateProductRequest {
 
     @Min(value = 0, message = "安全库存不能为负数")
     private Integer safetyStock;
+
+    @Min(value = 0, message = "单用户限购件数不能为负数")
+    private Integer perUserLimit;
 }

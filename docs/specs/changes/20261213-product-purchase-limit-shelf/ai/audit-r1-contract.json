@@ -1,0 +1,77 @@
+{
+  "focus": "CONTRACT",
+  "round": 1,
+  "verdict": "PASS",
+  "counts": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 0
+  },
+  "precheckSummary": "ContractLock=OK; SurefireGate=FRESH_PASS; PomModified=NO; RedlineHits=0; TestDeletionWatch=0; 团队规范：全通过（已核对 CONSTITUTION.md, AGENTS.md, RULE.md）",
+  "summaryBullets": [
+    "商品模型与 DDL 新增单用户累计限购字段 per_user_limit（0/NULL 不限购），建品支持选填且非负校验，列表与详情查询透出该字段，迁移脚本与 init.sql 完全一致。",
+    "新增幂等上下架接口 PUT /api/v1/products/{sku}/status（支持 ON_SALE/OFF_SALE 互切，非法状态零查库拦截、同态直返不写库），下架仅拦截新下单与预览，不影响幂等重试及已下单的支付/取消/退款。",
+    "下单与预览在 ON_SALE 校验后、下游 RPC 前共享前置限购校验（仅计 PAID 与未超时 PENDING_PAYMENT，超限抛 409 PURCHASE_LIMIT_EXCEEDED 且零副作用），并在扣库存失败退券后通过 FOR SHARE 当前读精准区分并发下架与库存不足。"
+  ],
+  "acVerification": [
+    {
+      "id": "AC-1",
+      "expected": "建品传 perUserLimit=null 落 0、传 2 落 2 且列表与详情均透出；传 -1 由 Bean Validation 拦于入库前抛 400 PARAM_INVALID 且零落库",
+      "location": "CreateProductRequest.java:L27-L28, Product.java:L20, ProductService.java:L63-L64",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-2",
+      "expected": "PUT /api/v1/products/{sku}/status 支持 ON_SALE/OFF_SALE 互切与同态幂等（不执行多余 UPDATE）；非法状态先于查库抛 400 PARAM_INVALID，不存在 SKU 抛 404 PRODUCT_NOT_FOUND，且方法声明 @Transactional(rollbackFor = Exception.class)",
+      "location": "UpdateProductStatusRequest.java:L7-L10, ProductController.java:L55-L59, ProductService.java:L87-L99, ProductMapper.xml:L28-L32",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-3",
+      "expected": "下架商品新下单与预览于 RPC/写库前抛 409 PRODUCT_OFF_SALE；同幂等键重试直接返回原单；存量订单支付、取消（含回补库存）与退款不受商品下架影响",
+      "location": "OrderService.java:L62-L70,L83-L85,L181-L183,L257-L372",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-4",
+      "expected": "createOrder 与 previewOrder 在 ON_SALE 后、RPC 与库存校验前共享 validatePurchaseLimit，使用 long 差值防溢出，未超限放行、超限抛 409 PURCHASE_LIMIT_EXCEEDED 且零 RPC/扣库存/写库/发 MQ",
+      "location": "OrderService.java:L86,L184,L452-L465, ErrorCode.java:L19",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-5",
+      "expected": "sumUserValidSkuQuantity 按 (user_id, sku) 仅统计 PAID、未超时 PENDING_PAYMENT 与 expires_at IS NULL 待支付，排除已超时、CANCELLED 与 REFUNDED，且跨用户与跨 SKU 隔离",
+      "location": "OrderMapper.java:L19-L21, OrderMapper.xml:L27-L36",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-6",
+      "expected": "商品 perUserLimit 为 null 或 <= 0 时直接返回，跳过 sumUserValidSkuQuantity 聚合查询，存量不限购零额外开销",
+      "location": "OrderService.java:L453-L456",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-7",
+      "expected": "deductStockAboveSafety 返回 0 时先按 orderNo 幂等退券且不插订单，再经 selectStatusCurrentRead（FOR SHARE）复查状态：非空且非 ON_SALE 抛 409 PRODUCT_OFF_SALE，否则抛 409 INSUFFICIENT_STOCK",
+      "location": "OrderService.java:L132-L139, ProductMapper.java:L17, ProductMapper.xml:L34-L39",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-8",
+      "expected": "sql/migration_20261213_product_purchase_limit.sql 与 sql/init.sql 的列定义及复合索引逐字一致，种子商品数据未改动且默认 per_user_limit=0",
+      "location": "sql/init.sql:L18,L80, sql/migration_20261213_product_purchase_limit.sql:L6-L11",
+      "status": "AUDIT_PASS",
+      "note": ""
+    }
+  ],
+  "resolvedPrevious": [],
+  "findings": [],
+  "ruleViolations": []
+}

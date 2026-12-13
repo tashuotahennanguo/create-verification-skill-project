@@ -60,6 +60,8 @@ public class ProductService {
         product.setStock(request.getStock());
         // 安全库存可选，未传时按 0 落库（列 NOT NULL DEFAULT 0）
         product.setSafetyStock(request.getSafetyStock() == null ? 0 : request.getSafetyStock());
+        // 单用户限购可选，未传时按 0 落库（0 表示不限购）
+        product.setPerUserLimit(request.getPerUserLimit() == null ? 0 : request.getPerUserLimit());
         product.setStatus("ON_SALE");
         productMapper.insert(product);
         return getBySku(sku);
@@ -79,6 +81,20 @@ public class ProductService {
                 throw new BizException(ErrorCode.INSUFFICIENT_STOCK, "库存不足，无法扣减 " + Math.abs(delta));
             }
         }
+        return getBySku(sku);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Product updateStatus(String sku, String status) {
+        String targetStatus = status == null ? "" : status.trim();
+        if (!"ON_SALE".equals(targetStatus) && !"OFF_SALE".equals(targetStatus)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "商品状态仅支持 ON_SALE 或 OFF_SALE");
+        }
+        Product product = getBySku(sku);
+        if (targetStatus.equals(product.getStatus())) {
+            return product;
+        }
+        productMapper.updateStatus(sku, targetStatus);
         return getBySku(sku);
     }
 }

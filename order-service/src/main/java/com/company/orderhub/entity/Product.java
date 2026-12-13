@@ -17,6 +17,7 @@ public class Product {
     private Long priceCents;
     private Integer stock;
     private Integer safetyStock;
+    private Integer perUserLimit;
     private String status;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

@@ -4,6 +4,7 @@ import com.company.common.api.Result;
 import com.company.orderhub.dto.AdjustStockRequest;
 import com.company.orderhub.dto.CreateProductRequest;
 import com.company.orderhub.dto.PageResult;
+import com.company.orderhub.dto.UpdateProductStatusRequest;
 import com.company.orderhub.entity.Product;
 import com.company.orderhub.service.ProductService;
 import jakarta.validation.Valid;
@@ -49,5 +50,11 @@ public class ProductController {
     public Result<Product> adjustStock(@PathVariable String sku,
                                        @Valid @RequestBody AdjustStockRequest request) {
         return Result.ok(productService.adjustStock(sku, request.getDelta()));
+    }
+
+    @PutMapping("/{sku}/status")
+    public Result<Product> updateStatus(@PathVariable String sku,
+                                        @Valid @RequestBody UpdateProductStatusRequest request) {
+        return Result.ok(productService.updateStatus(sku, request.getStatus()));
     }
 }

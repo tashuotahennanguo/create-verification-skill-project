@@ -1,0 +1,142 @@
+{
+  "round": 1,
+  "verdict": "PASS",
+  "counts": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 0
+  },
+  "acVerification": [
+    {
+      "id": "AC-1",
+      "expected": "建品传 perUserLimit=null 落 0、传 2 落 2 且列表与详情均透出；传 -1 由 Bean Validation 拦于入库前抛 400 PARAM_INVALID 且零落库",
+      "location": "CreateProductRequest.java:L27-L28, Product.java:L20, ProductService.java:L63-L64",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-2",
+      "expected": "PUT /api/v1/products/{sku}/status 支持 ON_SALE/OFF_SALE 互切与同态幂等（不执行多余 UPDATE）；非法状态先于查库抛 400 PARAM_INVALID，不存在 SKU 抛 404 PRODUCT_NOT_FOUND，且方法声明 @Transactional(rollbackFor = Exception.class)",
+      "location": "UpdateProductStatusRequest.java:L7-L10, ProductController.java:L55-L59, ProductService.java:L87-L99, ProductMapper.xml:L28-L32",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-3",
+      "expected": "下架商品新下单与预览于 RPC/写库前抛 409 PRODUCT_OFF_SALE；同幂等键重试直接返回原单；存量订单支付、取消（含回补库存）与退款不受商品下架影响",
+      "location": "OrderService.java:L62-L70,L83-L85,L181-L183,L257-L372",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-4",
+      "expected": "createOrder 与 previewOrder 在 ON_SALE 后、RPC 与库存校验前共享 validatePurchaseLimit，使用 long 差值防溢出，未超限放行、超限抛 409 PURCHASE_LIMIT_EXCEEDED 且零 RPC/扣库存/写库/发 MQ",
+      "location": "OrderService.java:L86,L184,L452-L465, ErrorCode.java:L19",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-5",
+      "expected": "sumUserValidSkuQuantity 按 (user_id, sku) 仅统计 PAID、未超时 PENDING_PAYMENT 与 expires_at IS NULL 待支付，排除已超时、CANCELLED 与 REFUNDED，且跨用户与跨 SKU 隔离",
+      "location": "OrderMapper.java:L19-L21, OrderMapper.xml:L27-L36",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-6",
+      "expected": "商品 perUserLimit 为 null 或 <= 0 时直接返回，跳过 sumUserValidSkuQuantity 聚合查询，存量不限购零额外开销",
+      "location": "OrderService.java:L453-L456",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-7",
+      "expected": "deductStockAboveSafety 返回 0 时先按 orderNo 幂等退券且不插订单，再经 selectStatusCurrentRead（FOR SHARE）复查状态：非空且非 ON_SALE 抛 409 PRODUCT_OFF_SALE，否则抛 409 INSUFFICIENT_STOCK",
+      "location": "OrderService.java:L132-L139, ProductMapper.java:L17, ProductMapper.xml:L34-L39",
+      "status": "AUDIT_PASS",
+      "note": ""
+    },
+    {
+      "id": "AC-8",
+      "expected": "sql/migration_20261213_product_purchase_limit.sql 与 sql/init.sql 的列定义及复合索引逐字一致，种子商品数据未改动且默认 per_user_limit=0",
+      "location": "sql/init.sql:L18,L80, sql/migration_20261213_product_purchase_limit.sql:L6-L11",
+      "status": "AUDIT_PASS",
+      "note": ""
+    }
+  ],
+  "findings": [],
+  "ruleViolations": [],
+  "mustReadHunks": [
+    {
+      "score": 49,
+      "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+      "startLine": 83,
+      "endLine": 100,
+      "location": "order-service/src/main/java/com/company/orderhub/service/ProductService.java:L83-L100",
+      "symbol": "ProductService#updateStatus",
+      "tags": [
+        "事务边界"
+      ],
+      "focusHint": "确认事务范围、rollbackFor 与提交后副作用时机"
+    },
+    {
+      "score": 48,
+      "file": "order-service/src/main/resources/mapper/ProductMapper.xml",
+      "startLine": 25,
+      "endLine": 41,
+      "location": "order-service/src/main/resources/mapper/ProductMapper.xml:L25-L41",
+      "symbol": "ProductMapper.xml",
+      "tags": [
+        "SQL/并发/DDL"
+      ],
+      "focusHint": "核对条件更新 WHERE、索引命中、参数化 #{} 与四方一致"
+    },
+    {
+      "score": 46,
+      "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+      "startLine": 24,
+      "endLine": 40,
+      "location": "order-service/src/main/resources/mapper/OrderMapper.xml:L24-L40",
+      "symbol": "OrderMapper.xml",
+      "tags": [
+        "SQL/并发/DDL"
+      ],
+      "focusHint": "核对条件更新 WHERE、索引命中、参数化 #{} 与四方一致"
+    },
+    {
+      "score": 46,
+      "file": "sql/migration_20261213_product_purchase_limit.sql",
+      "startLine": 1,
+      "endLine": 11,
+      "location": "sql/migration_20261213_product_purchase_limit.sql:L1-L11",
+      "symbol": "(new file)",
+      "tags": [
+        "SQL/并发/DDL"
+      ],
+      "focusHint": "核对条件更新 WHERE、索引命中、参数化 #{} 与四方一致"
+    },
+    {
+      "score": 37,
+      "file": "sql/init.sql",
+      "startLine": 76,
+      "endLine": 83,
+      "location": "sql/init.sql:L76-L83",
+      "symbol": "CREATE TABLE IF NOT EXISTS `t_order` (",
+      "tags": [
+        "SQL/并发/DDL"
+      ],
+      "focusHint": "核对条件更新 WHERE、索引命中、参数化 #{} 与四方一致"
+    }
+  ],
+  "precheck": {
+    "contractLock": "OK",
+    "pomModified": [],
+    "surefireStatus": "FRESH_PASS",
+    "testDeletionWatchCount": 0,
+    "ruleFiles": [
+      "CONSTITUTION.md",
+      "AGENTS.md",
+      "RULE.md"
+    ]
+  }
+}

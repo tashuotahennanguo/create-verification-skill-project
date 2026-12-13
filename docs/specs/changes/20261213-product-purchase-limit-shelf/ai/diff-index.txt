@@ -1,0 +1,47 @@
+# Diff Hunk Index v3 (create-verification-skill-project @ master base=f756f7b head=f756f7b)
+# Files: 13 | Hunks: 20 | +106 / -2 | MethodSplit: True
+
+# === PRECHECK (Deterministic Script Facts) ===
+# ReviewRoute: SPLIT (prodFiles=13 > 6)
+# Sizing: prodFiles=13, testFiles=0, effectiveHunks=19, lines=108, modules=[order-common, order-service]
+# SurefireGate: FRESH_PASS | total=59, passed=59, failures=0, errors=0, skipped=0 | reportTime=2026-12-13 22:40:10
+# ContractLock: OK (locked=2)
+# PomModified: NO
+# RuleFiles (local-first): CONSTITUTION.md(root), AGENTS.md(root), RULE.md(root) | customRegexRules=0
+# RedlineHits: 0
+# TestDeletionWatch: 0
+# === END PRECHECK ===
+
+FILE [MODIFIED] order-common/src/main/java/com/company/common/api/ErrorCode.java (+1/-0)
+  HUNK #1: L16-L22 (+1/-0) | ErrorCode (fields/preamble)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/controller/ProductController.java (+7/-0)
+  HUNK #2: L4-L10 (+1/-0) | ProductController (imports) [boilerplate]
+  HUNK #3: L51-L60 (+6/-0) | ProductController#updateStatus
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java (+3/-0)
+  HUNK #4: L23-L29 (+3/-0) | CreateProductRequest (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/entity/Product.java (+1/-0)
+  HUNK #5: L17-L23 (+1/-0) | Product (fields)
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java (+4/-0)
+  HUNK #6: L16-L25 (+4/-0) | OrderMapper#sumUserValidSkuQuantity
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java (+4/-0)
+  HUNK #7: L11-L16 (+3/-0) | ProductMapper#updateStatus
+  HUNK #8: L17-L18 (+1/-0) | ProductMapper#selectStatusCurrentRead
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/OrderService.java (+22/-1)
+  HUNK #9: L83-L89 (+1/-0) | OrderService#createOrder
+  HUNK #10: L128-L140 (+5/-1) | OrderService#createOrder
+  HUNK #11: L181-L187 (+1/-0) | OrderService#previewOrder
+  HUNK #12: L449-L469 (+15/-0) | OrderService#validatePurchaseLimit
+FILE [MODIFIED] order-service/src/main/java/com/company/orderhub/service/ProductService.java (+16/-0)
+  HUNK #13: L60-L67 (+2/-0) | ProductService#createProduct
+  HUNK #14: L83-L100 (+14/-0) | ProductService#updateStatus
+FILE [MODIFIED] order-service/src/main/resources/mapper/OrderMapper.xml (+11/-0)
+  HUNK #15: L24-L40 (+11/-0)
+FILE [MODIFIED] order-service/src/main/resources/mapper/ProductMapper.xml (+13/-0)
+  HUNK #16: L25-L41 (+13/-0)
+FILE [MODIFIED] sql/init.sql (+3/-1)
+  HUNK #17: L15-L21 (+1/-0) | CREATE TABLE IF NOT EXISTS `t_product` (
+  HUNK #18: L76-L83 (+2/-1) | CREATE TABLE IF NOT EXISTS `t_order` (
+FILE [ADDED] order-service/src/main/java/com/company/orderhub/dto/UpdateProductStatusRequest.java (+10/-0)
+  HUNK #19: L1-L10 (+10/-0) | (new file)
+FILE [ADDED] sql/migration_20261213_product_purchase_limit.sql (+11/-0)
+  HUNK #20: L1-L11 (+11/-0) | (new file)

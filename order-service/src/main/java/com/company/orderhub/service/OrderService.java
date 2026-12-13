@@ -83,6 +83,7 @@ public class OrderService {
         if (!"ON_SALE".equals(product.getStatus())) {
             throw new BizException(ErrorCode.PRODUCT_OFF_SALE, "商品已下架: " + sku);
         }
+        validatePurchaseLimit(userId, product, request.getQuantity());
 
         long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());
         long recent24hAmountCents = recentValidAmount(userId);
@@ -127,9 +128,13 @@ public class OrderService {
             throw ex;
         }
 
-        // 库存条件更新未命中（并发售罄）由下方补偿回补已核销的优惠券
+        // 库存条件更新未命中（并发下架或并发售罄）由下方补偿回补已核销的优惠券，再当前读区分原因
         if (updated == 0) {
             pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), orderNo);
+            String currentStatus = productMapper.selectStatusCurrentRead(sku);
+            if (currentStatus != null && !"ON_SALE".equals(currentStatus)) {
+                throw new BizException(ErrorCode.PRODUCT_OFF_SALE, "商品已下架: " + sku);
+            }
             throw new BizException(ErrorCode.INSUFFICIENT_STOCK, "商品库存不足: " + sku);
         }
 
@@ -176,6 +181,7 @@ public class OrderService {
         if (!"ON_SALE".equals(product.getStatus())) {
             throw new BizException(ErrorCode.PRODUCT_OFF_SALE, "商品已下架: " + sku);
         }
+        validatePurchaseLimit(userId, product, request.getQuantity());
         // 下单可售量 = stock - safety_stock（未配置安全库存按 0 计），与扣减 SQL 口径一致
         long available = product.getStock() == null ? 0L
                 : (long) product.getStock() - (product.getSafetyStock() == null ? 0 : product.getSafetyStock());
@@ -441,6 +447,21 @@ public class OrderService {
 
     private static boolean containsVipLock(String remark) {
         return remark != null && remark.contains(VIP_LOCKED_MARKER);
+    }
+
+    private void validatePurchaseLimit(String userId, Product product, int quantity) {
+        Integer perUserLimit = product.getPerUserLimit();
+        if (perUserLimit == null || perUserLimit <= 0) {
+            return;
+        }
+        Long purchased = orderMapper.sumUserValidSkuQuantity(userId, product.getSku(), LocalDateTime.now());
+        long validPurchased = purchased == null ? 0L : purchased;
+        long remaining = (long) perUserLimit - validPurchased;
+        if (quantity > remaining) {
+            throw new BizException(ErrorCode.PURCHASE_LIMIT_EXCEEDED,
+                    "商品 " + product.getSku() + " 单用户累计限购 " + perUserLimit
+                            + " 件，已有效购买 " + validPurchased + " 件，本次无法再购买 " + quantity + " 件");
+        }
     }
 
     private long recentValidAmount(String userId) {

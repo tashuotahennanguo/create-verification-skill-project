@@ -1,0 +1,3348 @@
+{
+  "schemaVersion": 3,
+  "generatedAt": "2026-12-13 22:40:23",
+  "repo": "create-verification-skill-project",
+  "branch": "master",
+  "headCommit": "f756f7b",
+  "baseRef": "f756f7bf1fb8d337a0c371a38bc49ff907a9779e",
+  "baseCommit": "f756f7b",
+  "methodSplitEnabled": true,
+  "stats": {
+    "files": 13,
+    "hunks": 20,
+    "additions": 106,
+    "deletions": 2
+  },
+  "files": [
+    {
+      "path": "order-common/src/main/java/com/company/common/api/ErrorCode.java",
+      "oldPath": "order-common/src/main/java/com/company/common/api/ErrorCode.java",
+      "status": "MODIFIED",
+      "additions": 1,
+      "deletions": 0,
+      "methods": [
+        {
+          "name": "ErrorCode",
+          "symbol": "ErrorCode#ErrorCode",
+          "startLine": 30,
+          "sigLine": 30,
+          "endLine": 34,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.common.api;",
+        "",
+        "import lombok.Getter;",
+        "",
+        "@Getter",
+        "public enum ErrorCode {",
+        "    SUCCESS(\"OK\", 200, \"成功\"),",
+        "    PARAM_INVALID(\"PARAM_INVALID\", 400, \"请求参数不合法\"),",
+        "    UNAUTHORIZED(\"UNAUTHORIZED\", 401, \"未认证或令牌无效\"),",
+        "    FORBIDDEN(\"FORBIDDEN\", 403, \"无权访问该资源\"),",
+        "    PRODUCT_NOT_FOUND(\"PRODUCT_NOT_FOUND\", 404, \"商品不存在\"),",
+        "    PRODUCT_ALREADY_EXISTS(\"PRODUCT_ALREADY_EXISTS\", 409, \"商品 SKU 已存在\"),",
+        "    PRODUCT_OFF_SALE(\"PRODUCT_OFF_SALE\", 409, \"商品已下架\"),",
+        "    INSUFFICIENT_STOCK(\"INSUFFICIENT_STOCK\", 409, \"商品库存不足\"),",
+        "    ORDER_NOT_FOUND(\"ORDER_NOT_FOUND\", 404, \"订单不存在\"),",
+        "    INVALID_ORDER_STATUS(\"INVALID_ORDER_STATUS\", 409, \"当前订单状态不允许该操作\"),",
+        "    ORDER_EXPIRED(\"ORDER_EXPIRED\", 409, \"订单已超时\"),",
+        "    QUANTITY_LIMIT_EXCEEDED(\"QUANTITY_LIMIT_EXCEEDED\", 400, \"超过单笔最大购买数量限制\"),",
+        "    PURCHASE_LIMIT_EXCEEDED(\"PURCHASE_LIMIT_EXCEEDED\", 409, \"超过该商品单用户累计限购数量\"),",
+        "    RISK_REJECTED(\"RISK_REJECTED\", 403, \"触发风控规则，交易被拒绝\"),",
+        "    COUPON_INVALID(\"COUPON_INVALID\", 400, \"优惠券不存在、已停用或未达使用门槛\"),",
+        "    COUPON_EXHAUSTED(\"COUPON_EXHAUSTED\", 409, \"优惠券已领完或核销次数不足\"),",
+        "    RPC_CALL_FAILED(\"RPC_CALL_FAILED\", 502, \"调用下游风控算价服务失败\"),",
+        "    INTERNAL_ERROR(\"INTERNAL_ERROR\", 500, \"系统内部异常\");",
+        "",
+        "    private final String code;",
+        "    private final int httpStatus;",
+        "    private final String defaultMessage;",
+        "",
+        "    ErrorCode(String code, int httpStatus, String defaultMessage) {",
+        "        this.code = code;",
+        "        this.httpStatus = httpStatus;",
+        "        this.defaultMessage = defaultMessage;",
+        "    }",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 1,
+          "file": "order-common/src/main/java/com/company/common/api/ErrorCode.java",
+          "header": "@@ -16,6 +16,7 @@ ErrorCode (fields/preamble)",
+          "section": "ErrorCode (fields/preamble)",
+          "symbol": "ErrorCode (fields/preamble)",
+          "oldStart": 16,
+          "oldCount": 6,
+          "newStart": 16,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 16,
+              "newLine": 16,
+              "text": "    INVALID_ORDER_STATUS(\"INVALID_ORDER_STATUS\", 409, \"当前订单状态不允许该操作\"),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 17,
+              "text": "    ORDER_EXPIRED(\"ORDER_EXPIRED\", 409, \"订单已超时\"),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 18,
+              "text": "    QUANTITY_LIMIT_EXCEEDED(\"QUANTITY_LIMIT_EXCEEDED\", 400, \"超过单笔最大购买数量限制\"),"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 19,
+              "text": "    PURCHASE_LIMIT_EXCEEDED(\"PURCHASE_LIMIT_EXCEEDED\", 409, \"超过该商品单用户累计限购数量\"),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 20,
+              "text": "    RISK_REJECTED(\"RISK_REJECTED\", 403, \"触发风控规则，交易被拒绝\"),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 21,
+              "text": "    COUPON_INVALID(\"COUPON_INVALID\", 400, \"优惠券不存在、已停用或未达使用门槛\"),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 22,
+              "text": "    COUPON_EXHAUSTED(\"COUPON_EXHAUSTED\", 409, \"优惠券已领完或核销次数不足\"),"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/controller/ProductController.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/controller/ProductController.java",
+      "status": "MODIFIED",
+      "additions": 7,
+      "deletions": 0,
+      "methods": [
+        {
+          "name": "listProducts",
+          "symbol": "ProductController#listProducts",
+          "startLine": 30,
+          "sigLine": 31,
+          "endLine": 36,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "getProduct",
+          "symbol": "ProductController#getProduct",
+          "startLine": 38,
+          "sigLine": 39,
+          "endLine": 41,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "createProduct",
+          "symbol": "ProductController#createProduct",
+          "startLine": 43,
+          "sigLine": 45,
+          "endLine": 47,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "adjustStock",
+          "symbol": "ProductController#adjustStock",
+          "startLine": 49,
+          "sigLine": 50,
+          "endLine": 53,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "updateStatus",
+          "symbol": "ProductController#updateStatus",
+          "startLine": 55,
+          "sigLine": 56,
+          "endLine": 59,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.orderhub.controller;",
+        "",
+        "import com.company.common.api.Result;",
+        "import com.company.orderhub.dto.AdjustStockRequest;",
+        "import com.company.orderhub.dto.CreateProductRequest;",
+        "import com.company.orderhub.dto.PageResult;",
+        "import com.company.orderhub.dto.UpdateProductStatusRequest;",
+        "import com.company.orderhub.entity.Product;",
+        "import com.company.orderhub.service.ProductService;",
+        "import jakarta.validation.Valid;",
+        "import lombok.RequiredArgsConstructor;",
+        "import org.springframework.http.HttpStatus;",
+        "import org.springframework.web.bind.annotation.GetMapping;",
+        "import org.springframework.web.bind.annotation.PathVariable;",
+        "import org.springframework.web.bind.annotation.PostMapping;",
+        "import org.springframework.web.bind.annotation.PutMapping;",
+        "import org.springframework.web.bind.annotation.RequestBody;",
+        "import org.springframework.web.bind.annotation.RequestMapping;",
+        "import org.springframework.web.bind.annotation.RequestParam;",
+        "import org.springframework.web.bind.annotation.ResponseStatus;",
+        "import org.springframework.web.bind.annotation.RestController;",
+        "",
+        "@RestController",
+        "@RequestMapping(\"/api/v1/products\")",
+        "@RequiredArgsConstructor",
+        "public class ProductController {",
+        "",
+        "    private final ProductService productService;",
+        "",
+        "    @GetMapping",
+        "    public Result<PageResult<Product>> listProducts(",
+        "            @RequestParam(required = false) String keyword,",
+        "            @RequestParam(defaultValue = \"1\") int page,",
+        "            @RequestParam(defaultValue = \"10\") int size) {",
+        "        return Result.ok(productService.listProducts(keyword, page, size));",
+        "    }",
+        "",
+        "    @GetMapping(\"/{sku}\")",
+        "    public Result<Product> getProduct(@PathVariable String sku) {",
+        "        return Result.ok(productService.getBySku(sku));",
+        "    }",
+        "",
+        "    @PostMapping",
+        "    @ResponseStatus(HttpStatus.CREATED)",
+        "    public Result<Product> createProduct(@Valid @RequestBody CreateProductRequest request) {",
+        "        return Result.ok(productService.createProduct(request));",
+        "    }",
+        "",
+        "    @PutMapping(\"/{sku}/stock\")",
+        "    public Result<Product> adjustStock(@PathVariable String sku,",
+        "                                       @Valid @RequestBody AdjustStockRequest request) {",
+        "        return Result.ok(productService.adjustStock(sku, request.getDelta()));",
+        "    }",
+        "",
+        "    @PutMapping(\"/{sku}/status\")",
+        "    public Result<Product> updateStatus(@PathVariable String sku,",
+        "                                        @Valid @RequestBody UpdateProductStatusRequest request) {",
+        "        return Result.ok(productService.updateStatus(sku, request.getStatus()));",
+        "    }",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 2,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/ProductController.java",
+          "header": "@@ -4,6 +4,7 @@ ProductController (imports)",
+          "section": "ProductController (imports)",
+          "symbol": "ProductController (imports)",
+          "oldStart": 4,
+          "oldCount": 6,
+          "newStart": 4,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 4,
+              "newLine": 4,
+              "text": "import com.company.orderhub.dto.AdjustStockRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 5,
+              "newLine": 5,
+              "text": "import com.company.orderhub.dto.CreateProductRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 6,
+              "newLine": 6,
+              "text": "import com.company.orderhub.dto.PageResult;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 7,
+              "text": "import com.company.orderhub.dto.UpdateProductStatusRequest;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 7,
+              "newLine": 8,
+              "text": "import com.company.orderhub.entity.Product;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 8,
+              "newLine": 9,
+              "text": "import com.company.orderhub.service.ProductService;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 9,
+              "newLine": 10,
+              "text": "import jakarta.validation.Valid;"
+            }
+          ],
+          "isBoilerplate": true,
+          "changedSincePrev": false
+        },
+        {
+          "id": 3,
+          "file": "order-service/src/main/java/com/company/orderhub/controller/ProductController.java",
+          "header": "@@ -50,4 +51,10 @@ ProductController#updateStatus",
+          "section": "ProductController#updateStatus",
+          "symbol": "ProductController#updateStatus",
+          "oldStart": 50,
+          "oldCount": 4,
+          "newStart": 51,
+          "newCount": 10,
+          "additions": 6,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 50,
+              "newLine": 51,
+              "text": "                                       @Valid @RequestBody AdjustStockRequest request) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 51,
+              "newLine": 52,
+              "text": "        return Result.ok(productService.adjustStock(sku, request.getDelta()));"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 52,
+              "newLine": 53,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 54,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 55,
+              "text": "    @PutMapping(\"/{sku}/status\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 56,
+              "text": "    public Result<Product> updateStatus(@PathVariable String sku,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 57,
+              "text": "                                        @Valid @RequestBody UpdateProductStatusRequest request) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 58,
+              "text": "        return Result.ok(productService.updateStatus(sku, request.getStatus()));"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 59,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 53,
+              "newLine": 60,
+              "text": "}"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            55,
+            59
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java",
+      "status": "MODIFIED",
+      "additions": 3,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "package com.company.orderhub.dto;",
+        "",
+        "import jakarta.validation.constraints.Min;",
+        "import jakarta.validation.constraints.NotBlank;",
+        "import jakarta.validation.constraints.NotNull;",
+        "import lombok.Data;",
+        "",
+        "@Data",
+        "public class CreateProductRequest {",
+        "    @NotBlank(message = \"SKU 不能为空\")",
+        "    private String sku;",
+        "",
+        "    @NotBlank(message = \"商品名称不能为空\")",
+        "    private String name;",
+        "",
+        "    @NotNull(message = \"单价不能为空\")",
+        "    @Min(value = 1, message = \"单价必须大于 0 分\")",
+        "    private Long priceCents;",
+        "",
+        "    @NotNull(message = \"初始库存不能为空\")",
+        "    @Min(value = 0, message = \"初始库存不能为负数\")",
+        "    private Integer stock;",
+        "",
+        "    @Min(value = 0, message = \"安全库存不能为负数\")",
+        "    private Integer safetyStock;",
+        "",
+        "    @Min(value = 0, message = \"单用户限购件数不能为负数\")",
+        "    private Integer perUserLimit;",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 4,
+          "file": "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java",
+          "header": "@@ -23,4 +23,7 @@ CreateProductRequest (fields)",
+          "section": "CreateProductRequest (fields)",
+          "symbol": "CreateProductRequest (fields)",
+          "oldStart": 23,
+          "oldCount": 4,
+          "newStart": 23,
+          "newCount": 7,
+          "additions": 3,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 23,
+              "newLine": 23,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 24,
+              "newLine": 24,
+              "text": "    @Min(value = 0, message = \"安全库存不能为负数\")"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 25,
+              "newLine": 25,
+              "text": "    private Integer safetyStock;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 26,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 27,
+              "text": "    @Min(value = 0, message = \"单用户限购件数不能为负数\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 28,
+              "text": "    private Integer perUserLimit;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 26,
+              "newLine": 29,
+              "text": "}"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/entity/Product.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/entity/Product.java",
+      "status": "MODIFIED",
+      "additions": 1,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "package com.company.orderhub.entity;",
+        "",
+        "import com.baomidou.mybatisplus.annotation.IdType;",
+        "import com.baomidou.mybatisplus.annotation.TableId;",
+        "import com.baomidou.mybatisplus.annotation.TableName;",
+        "import lombok.Data;",
+        "",
+        "import java.time.LocalDateTime;",
+        "",
+        "@Data",
+        "@TableName(\"t_product\")",
+        "public class Product {",
+        "    @TableId(type = IdType.AUTO)",
+        "    private Long id;",
+        "    private String sku;",
+        "    private String name;",
+        "    private Long priceCents;",
+        "    private Integer stock;",
+        "    private Integer safetyStock;",
+        "    private Integer perUserLimit;",
+        "    private String status;",
+        "    private LocalDateTime createdAt;",
+        "    private LocalDateTime updatedAt;",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 5,
+          "file": "order-service/src/main/java/com/company/orderhub/entity/Product.java",
+          "header": "@@ -17,6 +17,7 @@ Product (fields)",
+          "section": "Product (fields)",
+          "symbol": "Product (fields)",
+          "oldStart": 17,
+          "oldCount": 6,
+          "newStart": 17,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 17,
+              "text": "    private Long priceCents;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 18,
+              "text": "    private Integer stock;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 19,
+              "text": "    private Integer safetyStock;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 20,
+              "text": "    private Integer perUserLimit;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 21,
+              "text": "    private String status;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 22,
+              "text": "    private LocalDateTime createdAt;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 22,
+              "newLine": 23,
+              "text": "    private LocalDateTime updatedAt;"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+      "status": "MODIFIED",
+      "additions": 4,
+      "deletions": 0,
+      "methods": [
+        {
+          "name": "selectByUserAndIdempotencyKey",
+          "symbol": "OrderMapper#selectByUserAndIdempotencyKey",
+          "startLine": 12,
+          "sigLine": 12,
+          "endLine": 13,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "sumRecentValidOrderAmountCents",
+          "symbol": "OrderMapper#sumRecentValidOrderAmountCents",
+          "startLine": 15,
+          "sigLine": 15,
+          "endLine": 17,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "sumUserValidSkuQuantity",
+          "symbol": "OrderMapper#sumUserValidSkuQuantity",
+          "startLine": 19,
+          "sigLine": 19,
+          "endLine": 21,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "updateStatusIfMatch",
+          "symbol": "OrderMapper#updateStatusIfMatch",
+          "startLine": 23,
+          "sigLine": 23,
+          "endLine": 25,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "updateStatusToPaidIfNotExpired",
+          "symbol": "OrderMapper#updateStatusToPaidIfNotExpired",
+          "startLine": 27,
+          "sigLine": 27,
+          "endLine": 28,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "selectExpiredPendingOrders",
+          "symbol": "OrderMapper#selectExpiredPendingOrders",
+          "startLine": 30,
+          "sigLine": 30,
+          "endLine": 31,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "cancelExpiredIfPending",
+          "symbol": "OrderMapper#cancelExpiredIfPending",
+          "startLine": 33,
+          "sigLine": 33,
+          "endLine": 34,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.orderhub.mapper;",
+        "",
+        "import com.baomidou.mybatisplus.core.mapper.BaseMapper;",
+        "import com.company.orderhub.entity.Order;",
+        "import org.apache.ibatis.annotations.Param;",
+        "",
+        "import java.time.LocalDateTime;",
+        "import java.util.List;",
+        "",
+        "public interface OrderMapper extends BaseMapper<Order> {",
+        "",
+        "    Order selectByUserAndIdempotencyKey(@Param(\"userId\") String userId,",
+        "                                        @Param(\"idempotencyKey\") String idempotencyKey);",
+        "",
+        "    Long sumRecentValidOrderAmountCents(@Param(\"userId\") String userId,",
+        "                                        @Param(\"since\") LocalDateTime since,",
+        "                                        @Param(\"now\") LocalDateTime now);",
+        "",
+        "    Long sumUserValidSkuQuantity(@Param(\"userId\") String userId,",
+        "                                 @Param(\"sku\") String sku,",
+        "                                 @Param(\"now\") LocalDateTime now);",
+        "",
+        "    int updateStatusIfMatch(@Param(\"orderNo\") String orderNo,",
+        "                            @Param(\"expectedStatus\") String expectedStatus,",
+        "                            @Param(\"targetStatus\") String targetStatus);",
+        "",
+        "    int updateStatusToPaidIfNotExpired(@Param(\"orderNo\") String orderNo,",
+        "                                       @Param(\"now\") LocalDateTime now);",
+        "",
+        "    List<Order> selectExpiredPendingOrders(@Param(\"now\") LocalDateTime now,",
+        "                                           @Param(\"limit\") int limit);",
+        "",
+        "    int cancelExpiredIfPending(@Param(\"orderNo\") String orderNo,",
+        "                               @Param(\"now\") LocalDateTime now);",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 6,
+          "file": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+          "header": "@@ -16,6 +16,10 @@ OrderMapper#sumUserValidSkuQuantity",
+          "section": "OrderMapper#sumUserValidSkuQuantity",
+          "symbol": "OrderMapper#sumUserValidSkuQuantity",
+          "oldStart": 16,
+          "oldCount": 6,
+          "newStart": 16,
+          "newCount": 10,
+          "additions": 4,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 16,
+              "newLine": 16,
+              "text": "                                        @Param(\"since\") LocalDateTime since,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 17,
+              "text": "                                        @Param(\"now\") LocalDateTime now);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 18,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 19,
+              "text": "    Long sumUserValidSkuQuantity(@Param(\"userId\") String userId,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 20,
+              "text": "                                 @Param(\"sku\") String sku,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 21,
+              "text": "                                 @Param(\"now\") LocalDateTime now);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 22,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 23,
+              "text": "    int updateStatusIfMatch(@Param(\"orderNo\") String orderNo,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 24,
+              "text": "                            @Param(\"expectedStatus\") String expectedStatus,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 21,
+              "newLine": 25,
+              "text": "                            @Param(\"targetStatus\") String targetStatus);"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            19,
+            21
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+      "status": "MODIFIED",
+      "additions": 4,
+      "deletions": 0,
+      "methods": [
+        {
+          "name": "deductStock",
+          "symbol": "ProductMapper#deductStock",
+          "startLine": 9,
+          "sigLine": 9,
+          "endLine": 9,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "deductStockAboveSafety",
+          "symbol": "ProductMapper#deductStockAboveSafety",
+          "startLine": 11,
+          "sigLine": 11,
+          "endLine": 11,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "restoreStock",
+          "symbol": "ProductMapper#restoreStock",
+          "startLine": 13,
+          "sigLine": 13,
+          "endLine": 13,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "updateStatus",
+          "symbol": "ProductMapper#updateStatus",
+          "startLine": 15,
+          "sigLine": 15,
+          "endLine": 15,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "selectStatusCurrentRead",
+          "symbol": "ProductMapper#selectStatusCurrentRead",
+          "startLine": 17,
+          "sigLine": 17,
+          "endLine": 17,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.orderhub.mapper;",
+        "",
+        "import com.baomidou.mybatisplus.core.mapper.BaseMapper;",
+        "import com.company.orderhub.entity.Product;",
+        "import org.apache.ibatis.annotations.Param;",
+        "",
+        "public interface ProductMapper extends BaseMapper<Product> {",
+        "",
+        "    int deductStock(@Param(\"sku\") String sku, @Param(\"quantity\") int quantity);",
+        "",
+        "    int deductStockAboveSafety(@Param(\"sku\") String sku, @Param(\"quantity\") int quantity);",
+        "",
+        "    int restoreStock(@Param(\"sku\") String sku, @Param(\"quantity\") int quantity);",
+        "",
+        "    int updateStatus(@Param(\"sku\") String sku, @Param(\"status\") String status);",
+        "",
+        "    String selectStatusCurrentRead(@Param(\"sku\") String sku);",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 7,
+          "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+          "header": "@@ -11,3 +11,6 @@ ProductMapper#updateStatus",
+          "section": "ProductMapper#updateStatus",
+          "symbol": "ProductMapper#updateStatus",
+          "oldStart": 11,
+          "oldCount": 3,
+          "newStart": 11,
+          "newCount": 6,
+          "additions": 3,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 11,
+              "newLine": 11,
+              "text": "    int deductStockAboveSafety(@Param(\"sku\") String sku, @Param(\"quantity\") int quantity);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 12,
+              "newLine": 12,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 13,
+              "newLine": 13,
+              "text": "    int restoreStock(@Param(\"sku\") String sku, @Param(\"quantity\") int quantity);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 14,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 15,
+              "text": "    int updateStatus(@Param(\"sku\") String sku, @Param(\"status\") String status);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 16,
+              "text": ""
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            15,
+            15
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 8,
+          "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+          "header": "@@ -14,1 +17,2 @@ ProductMapper#selectStatusCurrentRead",
+          "section": "ProductMapper#selectStatusCurrentRead",
+          "symbol": "ProductMapper#selectStatusCurrentRead",
+          "oldStart": 14,
+          "oldCount": 1,
+          "newStart": 17,
+          "newCount": 2,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 17,
+              "text": "    String selectStatusCurrentRead(@Param(\"sku\") String sku);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 14,
+              "newLine": 18,
+              "text": "}"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            17,
+            17
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "status": "MODIFIED",
+      "additions": 22,
+      "deletions": 1,
+      "methods": [
+        {
+          "name": "createOrder",
+          "symbol": "OrderService#createOrder",
+          "startLine": 60,
+          "sigLine": 61,
+          "endLine": 166,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "previewOrder",
+          "symbol": "OrderService#previewOrder",
+          "startLine": 168,
+          "sigLine": 169,
+          "endLine": 223,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "listOrders",
+          "symbol": "OrderService#listOrders",
+          "startLine": 225,
+          "sigLine": 225,
+          "endLine": 243,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "getOrder",
+          "symbol": "OrderService#getOrder",
+          "startLine": 245,
+          "sigLine": 245,
+          "endLine": 254,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "payOrder",
+          "symbol": "OrderService#payOrder",
+          "startLine": 256,
+          "sigLine": 257,
+          "endLine": 272,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "closeExpiredOrders",
+          "symbol": "OrderService#closeExpiredOrders",
+          "startLine": 274,
+          "sigLine": 278,
+          "endLine": 301,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "cancelOrder",
+          "symbol": "OrderService#cancelOrder",
+          "startLine": 303,
+          "sigLine": 304,
+          "endLine": 320,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "listOrderEvents",
+          "symbol": "OrderService#listOrderEvents",
+          "startLine": 322,
+          "sigLine": 322,
+          "endLine": 327,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "refundOrder",
+          "symbol": "OrderService#refundOrder",
+          "startLine": 329,
+          "sigLine": 330,
+          "endLine": 372,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "getOrderTimeline",
+          "symbol": "OrderService#getOrderTimeline",
+          "startLine": 374,
+          "sigLine": 374,
+          "endLine": 382,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "toTimelineItem",
+          "symbol": "OrderService#toTimelineItem",
+          "startLine": 384,
+          "sigLine": 384,
+          "endLine": 407,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "parsePayload",
+          "symbol": "OrderService#parsePayload",
+          "startLine": 409,
+          "sigLine": 409,
+          "endLine": 419,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "summarize",
+          "symbol": "OrderService#summarize",
+          "startLine": 421,
+          "sigLine": 421,
+          "endLine": 433,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "publishAfterCommit",
+          "symbol": "OrderService#publishAfterCommit",
+          "startLine": 435,
+          "sigLine": 435,
+          "endLine": 446,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "containsVipLock",
+          "symbol": "OrderService#containsVipLock",
+          "startLine": 448,
+          "sigLine": 448,
+          "endLine": 450,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "validatePurchaseLimit",
+          "symbol": "OrderService#validatePurchaseLimit",
+          "startLine": 452,
+          "sigLine": 452,
+          "endLine": 465,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "recentValidAmount",
+          "symbol": "OrderService#recentValidAmount",
+          "startLine": 467,
+          "sigLine": 467,
+          "endLine": 472,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "generateOrderNo",
+          "symbol": "OrderService#generateOrderNo",
+          "startLine": 474,
+          "sigLine": 474,
+          "endLine": 478,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.orderhub.service;",
+        "",
+        "import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;",
+        "import com.baomidou.mybatisplus.extension.plugins.pagination.Page;",
+        "import com.company.common.api.ErrorCode;",
+        "import com.company.common.exception.BizException;",
+        "import com.company.common.rpc.PricingCalculateRequest;",
+        "import com.company.common.rpc.PricingCalculateResponse;",
+        "import com.company.common.rpc.RiskCheckRequest;",
+        "import com.company.common.rpc.RiskCheckResponse;",
+        "import com.company.orderhub.client.PricingRiskRpcGateway;",
+        "import com.company.orderhub.config.OrderHubProperties;",
+        "import com.company.orderhub.dto.CreateOrderRequest;",
+        "import com.company.orderhub.dto.OrderEventMessage;",
+        "import com.company.orderhub.dto.OrderPreviewResponse;",
+        "import com.company.orderhub.dto.OrderTimelineItem;",
+        "import com.company.orderhub.dto.PageResult;",
+        "import com.company.orderhub.dto.RefundOrderRequest;",
+        "import com.company.orderhub.entity.Order;",
+        "import com.company.orderhub.entity.OrderEventLog;",
+        "import com.company.orderhub.entity.Product;",
+        "import com.company.orderhub.mapper.OrderEventLogMapper;",
+        "import com.company.orderhub.mapper.OrderMapper;",
+        "import com.company.orderhub.mapper.ProductMapper;",
+        "import com.company.orderhub.mq.OrderEventProducer;",
+        "import com.fasterxml.jackson.core.JsonProcessingException;",
+        "import com.fasterxml.jackson.databind.ObjectMapper;",
+        "import lombok.RequiredArgsConstructor;",
+        "import lombok.extern.slf4j.Slf4j;",
+        "import org.springframework.stereotype.Service;",
+        "import org.springframework.transaction.annotation.Transactional;",
+        "import org.springframework.transaction.support.TransactionSynchronization;",
+        "import org.springframework.transaction.support.TransactionSynchronizationManager;",
+        "import org.springframework.util.StringUtils;",
+        "",
+        "import java.time.Instant;",
+        "import java.time.LocalDateTime;",
+        "import java.time.ZoneId;",
+        "import java.time.format.DateTimeFormatter;",
+        "import java.util.List;",
+        "import java.util.UUID;",
+        "",
+        "@Slf4j",
+        "@Service",
+        "@RequiredArgsConstructor",
+        "public class OrderService {",
+        "",
+        "    private static final DateTimeFormatter ORDER_TIME_FMT = DateTimeFormatter.ofPattern(\"yyyyMMddHHmmss\");",
+        "    private static final String VIP_LOCKED_MARKER = \"VIP_LOCKED\";",
+        "",
+        "    private final OrderMapper orderMapper;",
+        "    private final ProductMapper productMapper;",
+        "    private final OrderEventLogMapper orderEventLogMapper;",
+        "    private final PricingRiskRpcGateway pricingRiskRpcGateway;",
+        "    private final OrderEventProducer orderEventProducer;",
+        "    private final OrderHubProperties properties;",
+        "    private final ObjectMapper objectMapper;",
+        "    private final ExpiredOrderCloser expiredOrderCloser;",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Order createOrder(String userId, String idempotencyKey, CreateOrderRequest request) {",
+        "        String normalizedKey = StringUtils.hasText(idempotencyKey) ? idempotencyKey.trim() : null;",
+        "        if (normalizedKey != null) {",
+        "            Order existing = orderMapper.selectByUserAndIdempotencyKey(userId, normalizedKey);",
+        "            if (existing != null) {",
+        "                log.info(\"Idempotent order hit: userId={}, key={}, orderNo={}\",",
+        "                        userId, normalizedKey, existing.getOrderNo());",
+        "                return existing;",
+        "            }",
+        "        }",
+        "",
+        "        int maxQty = properties.getRules().getMaxQuantityPerOrder();",
+        "        if (request.getQuantity() > maxQty) {",
+        "            throw new BizException(ErrorCode.QUANTITY_LIMIT_EXCEEDED,",
+        "                    \"单笔购买数量不能超过 \" + maxQty);",
+        "        }",
+        "",
+        "        String sku = request.getSku().trim();",
+        "        Product product = productMapper.selectOne(new LambdaQueryWrapper<Product>().eq(Product::getSku, sku));",
+        "        if (product == null) {",
+        "            throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, \"商品不存在: \" + sku);",
+        "        }",
+        "        if (!\"ON_SALE\".equals(product.getStatus())) {",
+        "            throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);",
+        "        }",
+        "        validatePurchaseLimit(userId, product, request.getQuantity());",
+        "",
+        "        long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());",
+        "        long recent24hAmountCents = recentValidAmount(userId);",
+        "        // orderNo 前移：核销流水与库存/落库补偿都必须绑定同一个真实订单号",
+        "        String orderNo = generateOrderNo();",
+        "",
+        "        // 1. RPC 调用下游风控校验",
+        "        RiskCheckResponse risk = pricingRiskRpcGateway.checkRisk(RiskCheckRequest.builder()",
+        "                .userId(userId)",
+        "                .sku(sku)",
+        "                .quantity(request.getQuantity())",
+        "                .originalAmountCents(originalAmount)",
+        "                .recent24hAmountCents(recent24hAmountCents)",
+        "                .build());",
+        "        if (!risk.isAllowed()) {",
+        "            throw new BizException(ErrorCode.RISK_REJECTED, risk.getReason());",
+        "        }",
+        "",
+        "        // 2. RPC 调用下游算价与优惠券核销；3. 原子防超卖扣减本地 MySQL 库存",
+        "        PricingCalculateResponse pricing;",
+        "        int updated;",
+        "        try {",
+        "            pricing = pricingRiskRpcGateway.calculatePrice(PricingCalculateRequest.builder()",
+        "                    .userId(userId)",
+        "                    .sku(sku)",
+        "                    .unitPriceCents(product.getPriceCents())",
+        "                    .quantity(request.getQuantity())",
+        "                    .couponCode(request.getCouponCode())",
+        "                    .orderNo(orderNo)",
+        "                    .build());",
+        "            updated = productMapper.deductStockAboveSafety(sku, request.getQuantity());",
+        "        } catch (BizException ex) {",
+        "            // 只有 RPC 调用失败（读超时/响应丢失）才会出现下游已提交核销而本地回滚，需按同一订单号退券；",
+        "            // COUPON_INVALID / COUPON_EXHAUSTED 等确定性业务拒绝在下游已回滚，重复退券无意义",
+        "            if (ex.getErrorCode() == ErrorCode.RPC_CALL_FAILED) {",
+        "                pricingRiskRpcGateway.releaseCouponSafely(request.getCouponCode(), orderNo);",
+        "            }",
+        "            throw ex;",
+        "        } catch (RuntimeException ex) {",
+        "            // 扣库存 SQL 等运行时异常：本地回滚但下游核销已提交，同样按同一订单号退券",
+        "            pricingRiskRpcGateway.releaseCouponSafely(request.getCouponCode(), orderNo);",
+        "            throw ex;",
+        "        }",
+        "",
+        "        // 库存条件更新未命中（并发下架或并发售罄）由下方补偿回补已核销的优惠券，再当前读区分原因",
+        "        if (updated == 0) {",
+        "            pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), orderNo);",
+        "            String currentStatus = productMapper.selectStatusCurrentRead(sku);",
+        "            if (currentStatus != null && !\"ON_SALE\".equals(currentStatus)) {",
+        "                throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);",
+        "            }",
+        "            throw new BizException(ErrorCode.INSUFFICIENT_STOCK, \"商品库存不足: \" + sku);",
+        "        }",
+        "",
+        "        Order order = new Order();",
+        "        order.setOrderNo(orderNo);",
+        "        order.setIdempotencyKey(normalizedKey);",
+        "        order.setUserId(userId);",
+        "        order.setSku(sku);",
+        "        order.setProductName(product.getName());",
+        "        order.setQuantity(request.getQuantity());",
+        "        order.setUnitPriceCents(product.getPriceCents());",
+        "        order.setOriginalAmountCents(pricing.getOriginalAmountCents());",
+        "        order.setDiscountAmountCents(pricing.getDiscountAmountCents());",
+        "        order.setTotalAmountCents(pricing.getPayableAmountCents());",
+        "        order.setCouponCode(pricing.getAppliedCouponCode());",
+        "        order.setStatus(\"PENDING_PAYMENT\");",
+        "        order.setExpiresAt(LocalDateTime.now().plusMinutes(properties.getRules().getAutoCancelMinutes()));",
+        "        order.setRemark(request.getRemark());",
+        "",
+        "        try {",
+        "            orderMapper.insert(order);",
+        "        } catch (RuntimeException ex) {",
+        "            pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), orderNo);",
+        "            throw ex;",
+        "        }",
+        "",
+        "        publishAfterCommit(order, \"ORDER_CREATED\");",
+        "        return orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getOrderNo, orderNo));",
+        "    }",
+        "",
+        "    // 预览只读：即使风控拒绝或券不可用也返回 200 结论，不做任何写操作",
+        "    public OrderPreviewResponse previewOrder(String userId, CreateOrderRequest request) {",
+        "        int maxQty = properties.getRules().getMaxQuantityPerOrder();",
+        "        if (request.getQuantity() > maxQty) {",
+        "            throw new BizException(ErrorCode.QUANTITY_LIMIT_EXCEEDED,",
+        "                    \"单笔购买数量不能超过 \" + maxQty);",
+        "        }",
+        "",
+        "        String sku = request.getSku().trim();",
+        "        Product product = productMapper.selectOne(new LambdaQueryWrapper<Product>().eq(Product::getSku, sku));",
+        "        if (product == null) {",
+        "            throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, \"商品不存在: \" + sku);",
+        "        }",
+        "        if (!\"ON_SALE\".equals(product.getStatus())) {",
+        "            throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);",
+        "        }",
+        "        validatePurchaseLimit(userId, product, request.getQuantity());",
+        "        // 下单可售量 = stock - safety_stock（未配置安全库存按 0 计），与扣减 SQL 口径一致",
+        "        long available = product.getStock() == null ? 0L",
+        "                : (long) product.getStock() - (product.getSafetyStock() == null ? 0 : product.getSafetyStock());",
+        "        if (available < request.getQuantity()) {",
+        "            throw new BizException(ErrorCode.INSUFFICIENT_STOCK, \"商品库存不足: \" + sku);",
+        "        }",
+        "",
+        "        long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());",
+        "        RiskCheckResponse risk = pricingRiskRpcGateway.checkRisk(RiskCheckRequest.builder()",
+        "                .userId(userId)",
+        "                .sku(sku)",
+        "                .quantity(request.getQuantity())",
+        "                .originalAmountCents(originalAmount)",
+        "                .recent24hAmountCents(recentValidAmount(userId))",
+        "                .build());",
+        "        PricingCalculateResponse pricing = pricingRiskRpcGateway.calculatePrice(PricingCalculateRequest.builder()",
+        "                .userId(userId)",
+        "                .sku(sku)",
+        "                .unitPriceCents(product.getPriceCents())",
+        "                .quantity(request.getQuantity())",
+        "                .couponCode(request.getCouponCode())",
+        "                .dryRun(true)",
+        "                .build());",
+        "",
+        "        return OrderPreviewResponse.builder()",
+        "                .sku(sku)",
+        "                .quantity(request.getQuantity())",
+        "                .originalAmountCents(pricing.getOriginalAmountCents())",
+        "                .discountAmountCents(pricing.getDiscountAmountCents())",
+        "                .payableAmountCents(pricing.getPayableAmountCents())",
+        "                .appliedCouponCode(pricing.getAppliedCouponCode())",
+        "                .riskAllowed(risk.isAllowed())",
+        "                .riskDecisionCode(risk.getDecisionCode())",
+        "                .riskReason(risk.getReason())",
+        "                // 旧版算价响应无 couponValid 字段，视为券有效",
+        "                .couponValid(!Boolean.FALSE.equals(pricing.getCouponValid()))",
+        "                .couponMessage(pricing.getCouponMessage())",
+        "                .build();",
+        "    }",
+        "",
+        "    public PageResult<Order> listOrders(String userId, String status, int page, int size) {",
+        "        if (page < 1 || size < 1 || size > 100) {",
+        "            throw new BizException(ErrorCode.PARAM_INVALID, \"page 必须 >= 1 且 size 在 1..100 之间\");",
+        "        }",
+        "        LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()",
+        "                .eq(Order::getUserId, userId)",
+        "                .orderByDesc(Order::getCreatedAt)",
+        "                .orderByDesc(Order::getId);",
+        "        if (StringUtils.hasText(status)) {",
+        "            wrapper.eq(Order::getStatus, status.trim());",
+        "        }",
+        "        Page<Order> result = orderMapper.selectPage(new Page<>(page, size), wrapper);",
+        "        return PageResult.<Order>builder()",
+        "                .page(result.getCurrent())",
+        "                .size(result.getSize())",
+        "                .total(result.getTotal())",
+        "                .items(result.getRecords())",
+        "                .build();",
+        "    }",
+        "",
+        "    public Order getOrder(String userId, String orderNo) {",
+        "        Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getOrderNo, orderNo));",
+        "        if (order == null) {",
+        "            throw new BizException(ErrorCode.ORDER_NOT_FOUND, \"订单不存在: \" + orderNo);",
+        "        }",
+        "        if (!userId.equals(order.getUserId())) {",
+        "            throw new BizException(ErrorCode.FORBIDDEN, \"无权访问其他用户的订单\");",
+        "        }",
+        "        return order;",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Order payOrder(String userId, String orderNo) {",
+        "        Order order = getOrder(userId, orderNo);",
+        "        // 条件更新是唯一支付闸门：超时或非待支付均返回 0",
+        "        int updated = orderMapper.updateStatusToPaidIfNotExpired(orderNo, LocalDateTime.now());",
+        "        if (updated == 0) {",
+        "            LocalDateTime expiredCheck = LocalDateTime.now();",
+        "            if (order.getExpiresAt() != null && !expiredCheck.isBefore(order.getExpiresAt())) {",
+        "                throw new BizException(ErrorCode.ORDER_EXPIRED, \"订单已超时，无法支付: \" + orderNo);",
+        "            }",
+        "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,",
+        "                    \"只有 PENDING_PAYMENT 状态的订单可以支付，当前状态: \" + order.getStatus());",
+        "        }",
+        "        order.setStatus(\"PAID\");",
+        "        publishAfterCommit(order, \"ORDER_PAID\");",
+        "        return getOrder(userId, orderNo);",
+        "    }",
+        "",
+        "    /**",
+        "     * 批量关闭超时待支付订单。方法本身不得处于事务中：逐笔关单由 {@link ExpiredOrderCloser} 独立事务提交，",
+        "     * 提交成功后才退券与发事件，避免长事务与\"事件先于关单提交\"。",
+        "     */",
+        "    public int closeExpiredOrders(int limit) {",
+        "        if (limit < 1 || limit > 200) {",
+        "            throw new BizException(ErrorCode.PARAM_INVALID, \"limit 必须在 1..200 之间\");",
+        "        }",
+        "        LocalDateTime now = LocalDateTime.now();",
+        "        List<Order> candidates = orderMapper.selectExpiredPendingOrders(now, limit);",
+        "        int closed = 0;",
+        "        for (Order order : candidates) {",
+        "            try {",
+        "                if (!expiredOrderCloser.closeOne(order, now)) {",
+        "                    continue;",
+        "                }",
+        "            } catch (Exception ex) {",
+        "                // 单笔失败不阻断整批；CAS 未成功即未回补库存，留待下一轮扫描重试",
+        "                log.error(\"Failed to close expired order: orderNo={}\", order.getOrderNo(), ex);",
+        "                continue;",
+        "            }",
+        "            order.setStatus(\"CANCELLED\");",
+        "            pricingRiskRpcGateway.releaseCouponSafely(order.getCouponCode(), order.getOrderNo());",
+        "            publishAfterCommit(order, \"ORDER_EXPIRED\");",
+        "            closed++;",
+        "        }",
+        "        return closed;",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Order cancelOrder(String userId, String orderNo) {",
+        "        Order order = getOrder(userId, orderNo);",
+        "        if (containsVipLock(order.getRemark())) {",
+        "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,",
+        "                    \"订单备注包含 \" + VIP_LOCKED_MARKER + \"，不允许取消: \" + orderNo);",
+        "        }",
+        "        int updated = orderMapper.updateStatusIfMatch(orderNo, \"PENDING_PAYMENT\", \"CANCELLED\");",
+        "        if (updated == 0) {",
+        "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,",
+        "                    \"只有 PENDING_PAYMENT 状态的订单可以取消，当前状态: \" + order.getStatus());",
+        "        }",
+        "        productMapper.restoreStock(order.getSku(), order.getQuantity());",
+        "        pricingRiskRpcGateway.releaseCouponSafely(order.getCouponCode(), orderNo);",
+        "        order.setStatus(\"CANCELLED\");",
+        "        publishAfterCommit(order, \"ORDER_CANCELLED\");",
+        "        return getOrder(userId, orderNo);",
+        "    }",
+        "",
+        "    public List<OrderEventLog> listOrderEvents(String userId, String orderNo) {",
+        "        getOrder(userId, orderNo);",
+        "        return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()",
+        "                .eq(OrderEventLog::getOrderNo, orderNo)",
+        "                .orderByAsc(OrderEventLog::getId));",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Order refundOrder(String userId, String orderNo, RefundOrderRequest request) {",
+        "        Order order = getOrder(userId, orderNo);",
+        "        if (request.getRefundAmountCents() > order.getTotalAmountCents()) {",
+        "            throw new BizException(ErrorCode.PARAM_INVALID, \"退款金额不能超过订单实付金额\");",
+        "        }",
+        "        // 条件更新是唯一并发闸门：非 PAID 或已被并发退款时影响行数为 0，不再恢复库存/释放优惠券",
+        "        int updated = orderMapper.updateStatusIfMatch(orderNo, \"PAID\", \"REFUNDED\");",
+        "        if (updated == 0) {",
+        "            throw new BizException(ErrorCode.INVALID_ORDER_STATUS,",
+        "                    \"只有 PAID 状态的订单可以退款，当前状态: \" + order.getStatus());",
+        "        }",
+        "",
+        "        String eventId = UUID.randomUUID().toString().replace(\"-\", \"\");",
+        "        OrderEventMessage message = OrderEventMessage.builder()",
+        "                .eventId(eventId)",
+        "                .orderNo(order.getOrderNo())",
+        "                .userId(order.getUserId())",
+        "                .sku(order.getSku())",
+        "                .quantity(order.getQuantity())",
+        "                .eventType(\"ORDER_REFUNDED\")",
+        "                .totalAmountCents(order.getTotalAmountCents())",
+        "                .refundReason(request.getReason().trim())",
+        "                .refundAmountCents(request.getRefundAmountCents())",
+        "                .occurredAt(Instant.now().toString())",
+        "                .build();",
+        "",
+        "        String payload;",
+        "        try {",
+        "            payload = objectMapper.writeValueAsString(message);",
+        "        } catch (JsonProcessingException ex) {",
+        "            throw new BizException(ErrorCode.INTERNAL_ERROR, \"退款审计序列化失败\");",
+        "        }",
+        "",
+        "        OrderEventLog audit = new OrderEventLog();",
+        "        audit.setEventId(eventId);",
+        "        audit.setOrderNo(orderNo);",
+        "        audit.setEventType(\"ORDER_REFUNDED\");",
+        "        audit.setPayload(payload);",
+        "        audit.setConsumedAt(LocalDateTime.now());",
+        "        orderEventLogMapper.insert(audit);",
+        "",
+        "        return getOrder(userId, orderNo);",
+        "    }",
+        "",
+        "    public List<OrderTimelineItem> getOrderTimeline(String userId, String orderNo) {",
+        "        getOrder(userId, orderNo);",
+        "        return orderEventLogMapper.selectList(new LambdaQueryWrapper<OrderEventLog>()",
+        "                        .eq(OrderEventLog::getOrderNo, orderNo)",
+        "                        .orderByAsc(OrderEventLog::getId))",
+        "                .stream()",
+        "                .map(this::toTimelineItem)",
+        "                .toList();",
+        "    }",
+        "",
+        "    private OrderTimelineItem toTimelineItem(OrderEventLog audit) {",
+        "        OrderEventMessage payload = parsePayload(audit.getPayload());",
+        "        String eventType = payload != null && StringUtils.hasText(payload.getEventType())",
+        "                ? payload.getEventType() : audit.getEventType();",
+        "        String occurredAt = payload != null && StringUtils.hasText(payload.getOccurredAt())",
+        "                ? payload.getOccurredAt()",
+        "                : (audit.getConsumedAt() == null ? null",
+        "                        : audit.getConsumedAt().atZone(ZoneId.systemDefault()).toInstant().toString());",
+        "        boolean refunded = \"ORDER_REFUNDED\".equals(eventType);",
+        "        Long amountCents = null;",
+        "        String reason = null;",
+        "        if (payload != null) {",
+        "            amountCents = refunded ? payload.getRefundAmountCents() : payload.getTotalAmountCents();",
+        "            reason = refunded ? payload.getRefundReason() : null;",
+        "        }",
+        "        return OrderTimelineItem.builder()",
+        "                .eventType(eventType)",
+        "                .occurredAt(occurredAt)",
+        "                // 脏 payload 降级行不回填中文摘要，直接回显事件类型，避免用列值猜测语义",
+        "                .summary(payload == null ? eventType : summarize(eventType))",
+        "                .amountCents(amountCents)",
+        "                .reason(reason)",
+        "                .build();",
+        "    }",
+        "",
+        "    private OrderEventMessage parsePayload(String payload) {",
+        "        if (!StringUtils.hasText(payload)) {",
+        "            return null;",
+        "        }",
+        "        try {",
+        "            return objectMapper.readValue(payload, OrderEventMessage.class);",
+        "        } catch (JsonProcessingException ex) {",
+        "            log.warn(\"Malformed order event payload, fallback to log columns: {}\", ex.getOriginalMessage());",
+        "            return null;",
+        "        }",
+        "    }",
+        "",
+        "    private static String summarize(String eventType) {",
+        "        if (eventType == null) {",
+        "            return null;",
+        "        }",
+        "        return switch (eventType) {",
+        "            case \"ORDER_CREATED\" -> \"订单已创建\";",
+        "            case \"ORDER_PAID\" -> \"订单已支付\";",
+        "            case \"ORDER_CANCELLED\" -> \"订单已取消\";",
+        "            case \"ORDER_REFUNDED\" -> \"订单已退款\";",
+        "            case \"ORDER_EXPIRED\" -> \"订单超时关闭\";",
+        "            default -> eventType;",
+        "        };",
+        "    }",
+        "",
+        "    private void publishAfterCommit(Order order, String eventType) {",
+        "        if (TransactionSynchronizationManager.isActualTransactionActive()) {",
+        "            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {",
+        "                @Override",
+        "                public void afterCommit() {",
+        "                    orderEventProducer.publish(order, eventType);",
+        "                }",
+        "            });",
+        "        } else {",
+        "            orderEventProducer.publish(order, eventType);",
+        "        }",
+        "    }",
+        "",
+        "    private static boolean containsVipLock(String remark) {",
+        "        return remark != null && remark.contains(VIP_LOCKED_MARKER);",
+        "    }",
+        "",
+        "    private void validatePurchaseLimit(String userId, Product product, int quantity) {",
+        "        Integer perUserLimit = product.getPerUserLimit();",
+        "        if (perUserLimit == null || perUserLimit <= 0) {",
+        "            return;",
+        "        }",
+        "        Long purchased = orderMapper.sumUserValidSkuQuantity(userId, product.getSku(), LocalDateTime.now());",
+        "        long validPurchased = purchased == null ? 0L : purchased;",
+        "        long remaining = (long) perUserLimit - validPurchased;",
+        "        if (quantity > remaining) {",
+        "            throw new BizException(ErrorCode.PURCHASE_LIMIT_EXCEEDED,",
+        "                    \"商品 \" + product.getSku() + \" 单用户累计限购 \" + perUserLimit",
+        "                            + \" 件，已有效购买 \" + validPurchased + \" 件，本次无法再购买 \" + quantity + \" 件\");",
+        "        }",
+        "    }",
+        "",
+        "    private long recentValidAmount(String userId) {",
+        "        // since 与 now 取同一时刻快照，避免聚合窗口随调用抖动",
+        "        LocalDateTime now = LocalDateTime.now();",
+        "        Long amount = orderMapper.sumRecentValidOrderAmountCents(userId, now.minusHours(24), now);",
+        "        return amount == null ? 0L : amount;",
+        "    }",
+        "",
+        "    private String generateOrderNo() {",
+        "        String ts = LocalDateTime.now().format(ORDER_TIME_FMT);",
+        "        String suffix = UUID.randomUUID().toString().replace(\"-\", \"\").substring(0, 6).toUpperCase();",
+        "        return \"ORD-\" + ts + \"-\" + suffix;",
+        "    }",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 9,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -83,6 +83,7 @@ OrderService#createOrder",
+          "section": "OrderService#createOrder",
+          "symbol": "OrderService#createOrder",
+          "oldStart": 83,
+          "oldCount": 6,
+          "newStart": 83,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 83,
+              "newLine": 83,
+              "text": "        if (!\"ON_SALE\".equals(product.getStatus())) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 84,
+              "newLine": 84,
+              "text": "            throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 85,
+              "newLine": 85,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 86,
+              "text": "        validatePurchaseLimit(userId, product, request.getQuantity());"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 86,
+              "newLine": 87,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 87,
+              "newLine": 88,
+              "text": "        long originalAmount = Math.multiplyExact(product.getPriceCents(), request.getQuantity().longValue());"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 88,
+              "newLine": 89,
+              "text": "        long recent24hAmountCents = recentValidAmount(userId);"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            60,
+            166
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 10,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -127,9 +128,13 @@ OrderService#createOrder",
+          "section": "OrderService#createOrder",
+          "symbol": "OrderService#createOrder",
+          "oldStart": 127,
+          "oldCount": 9,
+          "newStart": 128,
+          "newCount": 13,
+          "additions": 5,
+          "deletions": 1,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 127,
+              "newLine": 128,
+              "text": "            throw ex;"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 128,
+              "newLine": 129,
+              "text": "        }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 129,
+              "newLine": 130,
+              "text": ""
+            },
+            {
+              "type": "del",
+              "oldLine": 130,
+              "newLine": null,
+              "text": "        // 库存条件更新未命中（并发售罄）由下方补偿回补已核销的优惠券"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 131,
+              "text": "        // 库存条件更新未命中（并发下架或并发售罄）由下方补偿回补已核销的优惠券，再当前读区分原因"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 131,
+              "newLine": 132,
+              "text": "        if (updated == 0) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 132,
+              "newLine": 133,
+              "text": "            pricingRiskRpcGateway.releaseCouponSafely(pricing.getAppliedCouponCode(), orderNo);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 134,
+              "text": "            String currentStatus = productMapper.selectStatusCurrentRead(sku);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 135,
+              "text": "            if (currentStatus != null && !\"ON_SALE\".equals(currentStatus)) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 136,
+              "text": "                throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 137,
+              "text": "            }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 133,
+              "newLine": 138,
+              "text": "            throw new BizException(ErrorCode.INSUFFICIENT_STOCK, \"商品库存不足: \" + sku);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 134,
+              "newLine": 139,
+              "text": "        }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 135,
+              "newLine": 140,
+              "text": ""
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            60,
+            166
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 11,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -176,6 +181,7 @@ OrderService#previewOrder",
+          "section": "OrderService#previewOrder",
+          "symbol": "OrderService#previewOrder",
+          "oldStart": 176,
+          "oldCount": 6,
+          "newStart": 181,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 176,
+              "newLine": 181,
+              "text": "        if (!\"ON_SALE\".equals(product.getStatus())) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 177,
+              "newLine": 182,
+              "text": "            throw new BizException(ErrorCode.PRODUCT_OFF_SALE, \"商品已下架: \" + sku);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 178,
+              "newLine": 183,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 184,
+              "text": "        validatePurchaseLimit(userId, product, request.getQuantity());"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 179,
+              "newLine": 185,
+              "text": "        // 下单可售量 = stock - safety_stock（未配置安全库存按 0 计），与扣减 SQL 口径一致"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 180,
+              "newLine": 186,
+              "text": "        long available = product.getStock() == null ? 0L"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 181,
+              "newLine": 187,
+              "text": "                : (long) product.getStock() - (product.getSafetyStock() == null ? 0 : product.getSafetyStock());"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            168,
+            223
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 12,
+          "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+          "header": "@@ -443,6 +449,21 @@ OrderService#validatePurchaseLimit",
+          "section": "OrderService#validatePurchaseLimit",
+          "symbol": "OrderService#validatePurchaseLimit",
+          "oldStart": 443,
+          "oldCount": 6,
+          "newStart": 449,
+          "newCount": 21,
+          "additions": 15,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 443,
+              "newLine": 449,
+              "text": "        return remark != null && remark.contains(VIP_LOCKED_MARKER);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 444,
+              "newLine": 450,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 445,
+              "newLine": 451,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 452,
+              "text": "    private void validatePurchaseLimit(String userId, Product product, int quantity) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 453,
+              "text": "        Integer perUserLimit = product.getPerUserLimit();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 454,
+              "text": "        if (perUserLimit == null || perUserLimit <= 0) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 455,
+              "text": "            return;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 456,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 457,
+              "text": "        Long purchased = orderMapper.sumUserValidSkuQuantity(userId, product.getSku(), LocalDateTime.now());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 458,
+              "text": "        long validPurchased = purchased == null ? 0L : purchased;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 459,
+              "text": "        long remaining = (long) perUserLimit - validPurchased;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 460,
+              "text": "        if (quantity > remaining) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 461,
+              "text": "            throw new BizException(ErrorCode.PURCHASE_LIMIT_EXCEEDED,"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 462,
+              "text": "                    \"商品 \" + product.getSku() + \" 单用户累计限购 \" + perUserLimit"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 463,
+              "text": "                            + \" 件，已有效购买 \" + validPurchased + \" 件，本次无法再购买 \" + quantity + \" 件\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 464,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 465,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 466,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 446,
+              "newLine": 467,
+              "text": "    private long recentValidAmount(String userId) {"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 447,
+              "newLine": 468,
+              "text": "        // since 与 now 取同一时刻快照，避免聚合窗口随调用抖动"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 448,
+              "newLine": 469,
+              "text": "        LocalDateTime now = LocalDateTime.now();"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            452,
+            465
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+      "oldPath": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+      "status": "MODIFIED",
+      "additions": 16,
+      "deletions": 0,
+      "methods": [
+        {
+          "name": "listProducts",
+          "symbol": "ProductService#listProducts",
+          "startLine": 22,
+          "sigLine": 22,
+          "endLine": 39,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "getBySku",
+          "symbol": "ProductService#getBySku",
+          "startLine": 41,
+          "sigLine": 41,
+          "endLine": 47,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "createProduct",
+          "symbol": "ProductService#createProduct",
+          "startLine": 49,
+          "sigLine": 50,
+          "endLine": 68,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "adjustStock",
+          "symbol": "ProductService#adjustStock",
+          "startLine": 70,
+          "sigLine": 71,
+          "endLine": 85,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        },
+        {
+          "name": "updateStatus",
+          "symbol": "ProductService#updateStatus",
+          "startLine": 87,
+          "sigLine": 88,
+          "endLine": 99,
+          "isTest": false,
+          "displayName": "",
+          "acIds": []
+        }
+      ],
+      "newLines": [
+        "package com.company.orderhub.service;",
+        "",
+        "import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;",
+        "import com.baomidou.mybatisplus.extension.plugins.pagination.Page;",
+        "import com.company.common.api.ErrorCode;",
+        "import com.company.common.exception.BizException;",
+        "import com.company.orderhub.dto.CreateProductRequest;",
+        "import com.company.orderhub.dto.PageResult;",
+        "import com.company.orderhub.entity.Product;",
+        "import com.company.orderhub.mapper.ProductMapper;",
+        "import lombok.RequiredArgsConstructor;",
+        "import org.springframework.stereotype.Service;",
+        "import org.springframework.transaction.annotation.Transactional;",
+        "import org.springframework.util.StringUtils;",
+        "",
+        "@Service",
+        "@RequiredArgsConstructor",
+        "public class ProductService {",
+        "",
+        "    private final ProductMapper productMapper;",
+        "",
+        "    public PageResult<Product> listProducts(String keyword, int page, int size) {",
+        "        if (page < 1 || size < 1 || size > 100) {",
+        "            throw new BizException(ErrorCode.PARAM_INVALID, \"page 必须 >= 1 且 size 在 1..100 之间\");",
+        "        }",
+        "        LambdaQueryWrapper<Product> wrapper = new LambdaQueryWrapper<Product>()",
+        "                .orderByAsc(Product::getSku);",
+        "        if (StringUtils.hasText(keyword)) {",
+        "            String kw = keyword.trim();",
+        "            wrapper.and(w -> w.like(Product::getSku, kw).or().like(Product::getName, kw));",
+        "        }",
+        "        Page<Product> result = productMapper.selectPage(new Page<>(page, size), wrapper);",
+        "        return PageResult.<Product>builder()",
+        "                .page(result.getCurrent())",
+        "                .size(result.getSize())",
+        "                .total(result.getTotal())",
+        "                .items(result.getRecords())",
+        "                .build();",
+        "    }",
+        "",
+        "    public Product getBySku(String sku) {",
+        "        Product product = productMapper.selectOne(new LambdaQueryWrapper<Product>().eq(Product::getSku, sku));",
+        "        if (product == null) {",
+        "            throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, \"商品不存在: \" + sku);",
+        "        }",
+        "        return product;",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Product createProduct(CreateProductRequest request) {",
+        "        String sku = request.getSku().trim();",
+        "        Product existing = productMapper.selectOne(new LambdaQueryWrapper<Product>().eq(Product::getSku, sku));",
+        "        if (existing != null) {",
+        "            throw new BizException(ErrorCode.PRODUCT_ALREADY_EXISTS, \"SKU 已存在: \" + sku);",
+        "        }",
+        "        Product product = new Product();",
+        "        product.setSku(sku);",
+        "        product.setName(request.getName().trim());",
+        "        product.setPriceCents(request.getPriceCents());",
+        "        product.setStock(request.getStock());",
+        "        // 安全库存可选，未传时按 0 落库（列 NOT NULL DEFAULT 0）",
+        "        product.setSafetyStock(request.getSafetyStock() == null ? 0 : request.getSafetyStock());",
+        "        // 单用户限购可选，未传时按 0 落库（0 表示不限购）",
+        "        product.setPerUserLimit(request.getPerUserLimit() == null ? 0 : request.getPerUserLimit());",
+        "        product.setStatus(\"ON_SALE\");",
+        "        productMapper.insert(product);",
+        "        return getBySku(sku);",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Product adjustStock(String sku, int delta) {",
+        "        Product product = getBySku(sku);",
+        "        if (delta == 0) {",
+        "            return product;",
+        "        }",
+        "        if (delta > 0) {",
+        "            productMapper.restoreStock(sku, delta);",
+        "        } else {",
+        "            int deducted = productMapper.deductStock(sku, Math.abs(delta));",
+        "            if (deducted == 0) {",
+        "                throw new BizException(ErrorCode.INSUFFICIENT_STOCK, \"库存不足，无法扣减 \" + Math.abs(delta));",
+        "            }",
+        "        }",
+        "        return getBySku(sku);",
+        "    }",
+        "",
+        "    @Transactional(rollbackFor = Exception.class)",
+        "    public Product updateStatus(String sku, String status) {",
+        "        String targetStatus = status == null ? \"\" : status.trim();",
+        "        if (!\"ON_SALE\".equals(targetStatus) && !\"OFF_SALE\".equals(targetStatus)) {",
+        "            throw new BizException(ErrorCode.PARAM_INVALID, \"商品状态仅支持 ON_SALE 或 OFF_SALE\");",
+        "        }",
+        "        Product product = getBySku(sku);",
+        "        if (targetStatus.equals(product.getStatus())) {",
+        "            return product;",
+        "        }",
+        "        productMapper.updateStatus(sku, targetStatus);",
+        "        return getBySku(sku);",
+        "    }",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 13,
+          "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+          "header": "@@ -60,6 +60,8 @@ ProductService#createProduct",
+          "section": "ProductService#createProduct",
+          "symbol": "ProductService#createProduct",
+          "oldStart": 60,
+          "oldCount": 6,
+          "newStart": 60,
+          "newCount": 8,
+          "additions": 2,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 60,
+              "newLine": 60,
+              "text": "        product.setStock(request.getStock());"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 61,
+              "newLine": 61,
+              "text": "        // 安全库存可选，未传时按 0 落库（列 NOT NULL DEFAULT 0）"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 62,
+              "newLine": 62,
+              "text": "        product.setSafetyStock(request.getSafetyStock() == null ? 0 : request.getSafetyStock());"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 63,
+              "text": "        // 单用户限购可选，未传时按 0 落库（0 表示不限购）"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 64,
+              "text": "        product.setPerUserLimit(request.getPerUserLimit() == null ? 0 : request.getPerUserLimit());"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 63,
+              "newLine": 65,
+              "text": "        product.setStatus(\"ON_SALE\");"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 64,
+              "newLine": 66,
+              "text": "        productMapper.insert(product);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 65,
+              "newLine": 67,
+              "text": "        return getBySku(sku);"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            49,
+            68
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 14,
+          "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+          "header": "@@ -81,4 +83,18 @@ ProductService#updateStatus",
+          "section": "ProductService#updateStatus",
+          "symbol": "ProductService#updateStatus",
+          "oldStart": 81,
+          "oldCount": 4,
+          "newStart": 83,
+          "newCount": 18,
+          "additions": 14,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 81,
+              "newLine": 83,
+              "text": "        }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 82,
+              "newLine": 84,
+              "text": "        return getBySku(sku);"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 83,
+              "newLine": 85,
+              "text": "    }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 86,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 87,
+              "text": "    @Transactional(rollbackFor = Exception.class)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 88,
+              "text": "    public Product updateStatus(String sku, String status) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 89,
+              "text": "        String targetStatus = status == null ? \"\" : status.trim();"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 90,
+              "text": "        if (!\"ON_SALE\".equals(targetStatus) && !\"OFF_SALE\".equals(targetStatus)) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 91,
+              "text": "            throw new BizException(ErrorCode.PARAM_INVALID, \"商品状态仅支持 ON_SALE 或 OFF_SALE\");"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 92,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 93,
+              "text": "        Product product = getBySku(sku);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 94,
+              "text": "        if (targetStatus.equals(product.getStatus())) {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 95,
+              "text": "            return product;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 96,
+              "text": "        }"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 97,
+              "text": "        productMapper.updateStatus(sku, targetStatus);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 98,
+              "text": "        return getBySku(sku);"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 99,
+              "text": "    }"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 84,
+              "newLine": 100,
+              "text": "}"
+            }
+          ],
+          "isBoilerplate": false,
+          "methodRange": [
+            87,
+            99
+          ],
+          "isTestMethod": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/resources/mapper/OrderMapper.xml",
+      "oldPath": "order-service/src/main/resources/mapper/OrderMapper.xml",
+      "status": "MODIFIED",
+      "additions": 11,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>",
+        "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\"",
+        "        \"http://mybatis.org/dtd/mybatis-3-mapper.dtd\">",
+        "<mapper namespace=\"com.company.orderhub.mapper.OrderMapper\">",
+        "",
+        "    <select id=\"selectByUserAndIdempotencyKey\" resultType=\"com.company.orderhub.entity.Order\">",
+        "        SELECT id, order_no, idempotency_key, user_id, sku, product_name,",
+        "               quantity, unit_price_cents, original_amount_cents, discount_amount_cents,",
+        "               total_amount_cents, coupon_code, status, expires_at, remark, created_at, updated_at",
+        "        FROM t_order",
+        "        WHERE user_id = #{userId}",
+        "          AND idempotency_key = #{idempotencyKey}",
+        "        LIMIT 1",
+        "    </select>",
+        "",
+        "    <select id=\"sumRecentValidOrderAmountCents\" resultType=\"java.lang.Long\">",
+        "        SELECT COALESCE(SUM(total_amount_cents), 0)",
+        "        FROM t_order",
+        "        WHERE user_id = #{userId}",
+        "          AND created_at &gt;= #{since}",
+        "          AND (",
+        "            status = 'PAID'",
+        "            OR (status = 'PENDING_PAYMENT' AND (expires_at IS NULL OR expires_at &gt; #{now}))",
+        "          )",
+        "    </select>",
+        "",
+        "    <select id=\"sumUserValidSkuQuantity\" resultType=\"java.lang.Long\">",
+        "        SELECT COALESCE(SUM(quantity), 0)",
+        "        FROM t_order",
+        "        WHERE user_id = #{userId}",
+        "          AND sku = #{sku}",
+        "          AND (",
+        "            status = 'PAID'",
+        "            OR (status = 'PENDING_PAYMENT' AND (expires_at IS NULL OR expires_at &gt; #{now}))",
+        "          )",
+        "    </select>",
+        "",
+        "    <update id=\"updateStatusIfMatch\">",
+        "        UPDATE t_order",
+        "        SET status = #{targetStatus}",
+        "        WHERE order_no = #{orderNo}",
+        "          AND status = #{expectedStatus}",
+        "    </update>",
+        "",
+        "    <update id=\"updateStatusToPaidIfNotExpired\">",
+        "        UPDATE t_order",
+        "        SET status = 'PAID'",
+        "        WHERE order_no = #{orderNo}",
+        "          AND status = 'PENDING_PAYMENT'",
+        "          AND (expires_at IS NULL OR expires_at &gt; #{now})",
+        "    </update>",
+        "",
+        "    <select id=\"selectExpiredPendingOrders\" resultType=\"com.company.orderhub.entity.Order\">",
+        "        SELECT id, order_no, idempotency_key, user_id, sku, product_name,",
+        "               quantity, unit_price_cents, original_amount_cents, discount_amount_cents,",
+        "               total_amount_cents, coupon_code, status, expires_at, remark, created_at, updated_at",
+        "        FROM t_order",
+        "        WHERE status = 'PENDING_PAYMENT'",
+        "          AND expires_at IS NOT NULL",
+        "          AND expires_at &lt;= #{now}",
+        "        ORDER BY expires_at ASC, id ASC",
+        "        LIMIT #{limit}",
+        "    </select>",
+        "",
+        "    <update id=\"cancelExpiredIfPending\">",
+        "        UPDATE t_order",
+        "        SET status = 'CANCELLED'",
+        "        WHERE order_no = #{orderNo}",
+        "          AND status = 'PENDING_PAYMENT'",
+        "          AND expires_at IS NOT NULL",
+        "          AND expires_at &lt;= #{now}",
+        "    </update>",
+        "",
+        "</mapper>"
+      ],
+      "hunks": [
+        {
+          "id": 15,
+          "file": "order-service/src/main/resources/mapper/OrderMapper.xml",
+          "header": "@@ -24,6 +24,17 @@",
+          "section": "",
+          "symbol": "",
+          "oldStart": 24,
+          "oldCount": 6,
+          "newStart": 24,
+          "newCount": 17,
+          "additions": 11,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 24,
+              "newLine": 24,
+              "text": "          )"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 25,
+              "newLine": 25,
+              "text": "    </select>"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 26,
+              "newLine": 26,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 27,
+              "text": "    <select id=\"sumUserValidSkuQuantity\" resultType=\"java.lang.Long\">"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 28,
+              "text": "        SELECT COALESCE(SUM(quantity), 0)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 29,
+              "text": "        FROM t_order"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 30,
+              "text": "        WHERE user_id = #{userId}"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 31,
+              "text": "          AND sku = #{sku}"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 32,
+              "text": "          AND ("
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 33,
+              "text": "            status = 'PAID'"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 34,
+              "text": "            OR (status = 'PENDING_PAYMENT' AND (expires_at IS NULL OR expires_at &gt; #{now}))"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 35,
+              "text": "          )"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 36,
+              "text": "    </select>"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 37,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 27,
+              "newLine": 38,
+              "text": "    <update id=\"updateStatusIfMatch\">"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 28,
+              "newLine": 39,
+              "text": "        UPDATE t_order"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 29,
+              "newLine": 40,
+              "text": "        SET status = #{targetStatus}"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/resources/mapper/ProductMapper.xml",
+      "oldPath": "order-service/src/main/resources/mapper/ProductMapper.xml",
+      "status": "MODIFIED",
+      "additions": 13,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>",
+        "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\"",
+        "        \"http://mybatis.org/dtd/mybatis-3-mapper.dtd\">",
+        "<mapper namespace=\"com.company.orderhub.mapper.ProductMapper\">",
+        "",
+        "    <update id=\"deductStock\">",
+        "        UPDATE t_product",
+        "        SET stock = stock - #{quantity}",
+        "        WHERE sku = #{sku}",
+        "          AND status = 'ON_SALE'",
+        "          AND stock &gt;= #{quantity}",
+        "    </update>",
+        "",
+        "    <update id=\"deductStockAboveSafety\">",
+        "        UPDATE t_product",
+        "        SET stock = stock - #{quantity}",
+        "        WHERE sku = #{sku}",
+        "          AND status = 'ON_SALE'",
+        "          AND stock - safety_stock &gt;= #{quantity}",
+        "    </update>",
+        "",
+        "    <update id=\"restoreStock\">",
+        "        UPDATE t_product",
+        "        SET stock = stock + #{quantity}",
+        "        WHERE sku = #{sku}",
+        "    </update>",
+        "",
+        "    <update id=\"updateStatus\">",
+        "        UPDATE t_product",
+        "        SET status = #{status}",
+        "        WHERE sku = #{sku}",
+        "    </update>",
+        "",
+        "    <select id=\"selectStatusCurrentRead\" resultType=\"java.lang.String\">",
+        "        SELECT status",
+        "        FROM t_product",
+        "        WHERE sku = #{sku}",
+        "        FOR SHARE",
+        "    </select>",
+        "",
+        "</mapper>"
+      ],
+      "hunks": [
+        {
+          "id": 16,
+          "file": "order-service/src/main/resources/mapper/ProductMapper.xml",
+          "header": "@@ -25,4 +25,17 @@",
+          "section": "",
+          "symbol": "",
+          "oldStart": 25,
+          "oldCount": 4,
+          "newStart": 25,
+          "newCount": 17,
+          "additions": 13,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 25,
+              "newLine": 25,
+              "text": "        WHERE sku = #{sku}"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 26,
+              "newLine": 26,
+              "text": "    </update>"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 27,
+              "newLine": 27,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 28,
+              "text": "    <update id=\"updateStatus\">"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 29,
+              "text": "        UPDATE t_product"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 30,
+              "text": "        SET status = #{status}"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 31,
+              "text": "        WHERE sku = #{sku}"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 32,
+              "text": "    </update>"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 33,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 34,
+              "text": "    <select id=\"selectStatusCurrentRead\" resultType=\"java.lang.String\">"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 35,
+              "text": "        SELECT status"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 36,
+              "text": "        FROM t_product"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 37,
+              "text": "        WHERE sku = #{sku}"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 38,
+              "text": "        FOR SHARE"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 39,
+              "text": "    </select>"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 40,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 28,
+              "newLine": 41,
+              "text": "</mapper>"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "sql/init.sql",
+      "oldPath": "sql/init.sql",
+      "status": "MODIFIED",
+      "additions": 3,
+      "deletions": 1,
+      "methods": [],
+      "newLines": [
+        "-- Order Hub 数据库初始化脚本（MySQL 8.x）",
+        "-- 包含 order-service 与 pricing-risk-service 所需的业务表及种子数据",
+        "-- 执行示例: mysql -u root -p < sql/init.sql",
+        "",
+        "CREATE DATABASE IF NOT EXISTS `order_hub`",
+        "  DEFAULT CHARACTER SET utf8mb4",
+        "  DEFAULT COLLATE utf8mb4_unicode_ci;",
+        "",
+        "USE `order_hub`;",
+        "",
+        "CREATE TABLE IF NOT EXISTS `t_product` (",
+        "  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',",
+        "  `sku` VARCHAR(64) NOT NULL COMMENT '商品编码（唯一）',",
+        "  `name` VARCHAR(128) NOT NULL COMMENT '商品名称',",
+        "  `price_cents` BIGINT NOT NULL COMMENT '单价（分）',",
+        "  `stock` INT NOT NULL DEFAULT 0 COMMENT '可用库存',",
+        "  `safety_stock` INT NOT NULL DEFAULT 0 COMMENT '安全库存（下单可售量 = stock - safety_stock）',",
+        "  `per_user_limit` INT NOT NULL DEFAULT 0 COMMENT '单用户累计限购件数，0 表示不限购',",
+        "  `status` VARCHAR(32) NOT NULL DEFAULT 'ON_SALE' COMMENT '状态: ON_SALE, OFF_SALE',",
+        "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,",
+        "  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+        "  PRIMARY KEY (`id`),",
+        "  UNIQUE KEY `uk_product_sku` (`sku`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商品与库存表';",
+        "",
+        "CREATE TABLE IF NOT EXISTS `t_coupon` (",
+        "  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',",
+        "  `code` VARCHAR(64) NOT NULL COMMENT '优惠券编码',",
+        "  `name` VARCHAR(128) NOT NULL COMMENT '优惠券名称',",
+        "  `min_order_cents` BIGINT NOT NULL DEFAULT 0 COMMENT '最低使用门槛（分）',",
+        "  `discount_cents` BIGINT NOT NULL COMMENT '立减金额（分）',",
+        "  `remaining_count` INT NOT NULL DEFAULT 0 COMMENT '剩余可核销次数',",
+        "  `per_user_limit` INT NOT NULL DEFAULT 1 COMMENT '单用户限用次数',",
+        "  `status` VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态: ACTIVE, DISABLED',",
+        "  `expires_at` DATETIME DEFAULT NULL COMMENT '过期时间，NULL 表示永久有效',",
+        "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,",
+        "  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+        "  PRIMARY KEY (`id`),",
+        "  UNIQUE KEY `uk_coupon_code` (`code`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券表（pricing-risk-service 维护）';",
+        "",
+        "CREATE TABLE IF NOT EXISTS `t_coupon_usage` (",
+        "  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',",
+        "  `coupon_code` VARCHAR(64) NOT NULL COMMENT '优惠券编码',",
+        "  `user_id` VARCHAR(64) NOT NULL COMMENT '使用用户ID',",
+        "  `order_no` VARCHAR(64) NOT NULL COMMENT '关联订单号（退券幂等键）',",
+        "  `status` VARCHAR(32) NOT NULL DEFAULT 'CONSUMED' COMMENT '状态: CONSUMED, RELEASED',",
+        "  `consumed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '核销时间',",
+        "  `released_at` DATETIME DEFAULT NULL COMMENT '退券时间',",
+        "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,",
+        "  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+        "  PRIMARY KEY (`id`),",
+        "  UNIQUE KEY `uk_usage_order_no` (`order_no`),",
+        "  KEY `idx_usage_coupon_user_status` (`coupon_code`, `user_id`, `status`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券核销流水表';",
+        "",
+        "CREATE TABLE IF NOT EXISTS `t_order` (",
+        "  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',",
+        "  `order_no` VARCHAR(64) NOT NULL COMMENT '业务订单号',",
+        "  `idempotency_key` VARCHAR(128) DEFAULT NULL COMMENT '幂等键',",
+        "  `user_id` VARCHAR(64) NOT NULL COMMENT '下单用户ID',",
+        "  `sku` VARCHAR(64) NOT NULL COMMENT '商品编码',",
+        "  `product_name` VARCHAR(128) NOT NULL COMMENT '下单时商品名称快照',",
+        "  `quantity` INT NOT NULL COMMENT '购买数量',",
+        "  `unit_price_cents` BIGINT NOT NULL COMMENT '单价快照（分）',",
+        "  `original_amount_cents` BIGINT NOT NULL COMMENT '原总价（分）',",
+        "  `discount_amount_cents` BIGINT NOT NULL DEFAULT 0 COMMENT '优惠金额（分）',",
+        "  `total_amount_cents` BIGINT NOT NULL COMMENT '实付总金额（分）',",
+        "  `coupon_code` VARCHAR(64) DEFAULT NULL COMMENT '使用的优惠券编码',",
+        "  `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING_PAYMENT' COMMENT '状态: PENDING_PAYMENT, PAID, CANCELLED',",
+        "  `expires_at` DATETIME DEFAULT NULL COMMENT '待支付超时时间，NULL 表示永久有效（历史订单兼容）',",
+        "  `remark` VARCHAR(255) DEFAULT NULL COMMENT '备注',",
+        "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,",
+        "  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+        "  PRIMARY KEY (`id`),",
+        "  UNIQUE KEY `uk_order_no` (`order_no`),",
+        "  UNIQUE KEY `uk_user_idempotency` (`user_id`, `idempotency_key`),",
+        "  KEY `idx_order_user_status` (`user_id`, `status`, `created_at`),",
+        "  KEY `idx_order_status_expires` (`status`, `expires_at`),",
+        "  KEY `idx_order_user_sku_status` (`user_id`, `sku`, `status`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';",
+        "",
+        "CREATE TABLE IF NOT EXISTS `t_order_event_log` (",
+        "  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',",
+        "  `event_id` VARCHAR(64) NOT NULL COMMENT '事件唯一ID',",
+        "  `order_no` VARCHAR(64) NOT NULL COMMENT '关联订单号',",
+        "  `event_type` VARCHAR(32) NOT NULL COMMENT '事件类型: ORDER_CREATED, ORDER_PAID, ORDER_CANCELLED',",
+        "  `payload` TEXT NOT NULL COMMENT 'RocketMQ 消息内容 JSON',",
+        "  `consumed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '消费落库时间',",
+        "  PRIMARY KEY (`id`),",
+        "  UNIQUE KEY `uk_event_id` (`event_id`),",
+        "  KEY `idx_event_order_no` (`order_no`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RocketMQ 订单事件消费审计表';",
+        "",
+        "-- 种子商品数据（幂等写入）",
+        "INSERT INTO `t_product` (`sku`, `name`, `price_cents`, `stock`, `status`)",
+        "VALUES",
+        "  ('SKU-1001', '机械键盘 Pro', 49900, 50, 'ON_SALE'),",
+        "  ('SKU-1002', '人体工学无线鼠标', 19900, 100, 'ON_SALE'),",
+        "  ('SKU-1003', '限量版纪念显示器支架', 29900, 5, 'ON_SALE'),",
+        "  ('SKU-9999', '已下架测试商品', 9900, 10, 'OFF_SALE')",
+        "ON DUPLICATE KEY UPDATE",
+        "  `name` = VALUES(`name`),",
+        "  `price_cents` = VALUES(`price_cents`),",
+        "  `stock` = VALUES(`stock`),",
+        "  `status` = VALUES(`status`);",
+        "",
+        "-- 种子优惠券数据（供 pricing-risk-service RPC 核销与释放）",
+        "INSERT INTO `t_coupon` (`code`, `name`, `min_order_cents`, `discount_cents`, `remaining_count`, `per_user_limit`, `status`, `expires_at`)",
+        "VALUES",
+        "  ('SAVE20', '满200减20元券', 20000, 2000, 100, 1, 'ACTIVE', NULL),",
+        "  ('VIP50', '满500减50元券', 50000, 5000, 20, 1, 'ACTIVE', NULL),",
+        "  ('EXPIRED10', '已停用测试券', 1000, 1000, 10, 1, 'DISABLED', NULL),",
+        "  ('EXPIRED20', '已过期测试券', 20000, 2000, 10, 1, 'ACTIVE', '2020-01-01 00:00:00')",
+        "ON DUPLICATE KEY UPDATE",
+        "  `name` = VALUES(`name`),",
+        "  `min_order_cents` = VALUES(`min_order_cents`),",
+        "  `discount_cents` = VALUES(`discount_cents`),",
+        "  `remaining_count` = VALUES(`remaining_count`),",
+        "  `per_user_limit` = VALUES(`per_user_limit`),",
+        "  `status` = VALUES(`status`),",
+        "  `expires_at` = VALUES(`expires_at`);",
+        "",
+        "-- 种子订单数据（供查询与跨用户隔离验证）",
+        "INSERT INTO `t_order` (`order_no`, `idempotency_key`, `user_id`, `sku`, `product_name`, `quantity`, `unit_price_cents`, `original_amount_cents`, `discount_amount_cents`, `total_amount_cents`, `coupon_code`, `status`, `remark`)",
+        "VALUES",
+        "  ('ORD-SEED-0001', 'seed-key-0001', 'buyer-1', 'SKU-1001', '机械键盘 Pro', 1, 49900, 49900, 2000, 47900, 'SAVE20', 'PAID', '种子已支付订单'),",
+        "  ('ORD-SEED-0002', 'seed-key-0002', 'buyer-1', 'SKU-1002', '人体工学无线鼠标', 2, 19900, 39800, 0, 39800, NULL, 'PENDING_PAYMENT', '种子待支付订单')",
+        "ON DUPLICATE KEY UPDATE",
+        "  `status` = VALUES(`status`);"
+      ],
+      "hunks": [
+        {
+          "id": 17,
+          "file": "sql/init.sql",
+          "header": "@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS `t_product` (",
+          "section": "CREATE TABLE IF NOT EXISTS `t_product` (",
+          "symbol": "",
+          "oldStart": 15,
+          "oldCount": 6,
+          "newStart": 15,
+          "newCount": 7,
+          "additions": 1,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 15,
+              "newLine": 15,
+              "text": "  `price_cents` BIGINT NOT NULL COMMENT '单价（分）',"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 16,
+              "newLine": 16,
+              "text": "  `stock` INT NOT NULL DEFAULT 0 COMMENT '可用库存',"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 17,
+              "newLine": 17,
+              "text": "  `safety_stock` INT NOT NULL DEFAULT 0 COMMENT '安全库存（下单可售量 = stock - safety_stock）',"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 18,
+              "text": "  `per_user_limit` INT NOT NULL DEFAULT 0 COMMENT '单用户累计限购件数，0 表示不限购',"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 18,
+              "newLine": 19,
+              "text": "  `status` VARCHAR(32) NOT NULL DEFAULT 'ON_SALE' COMMENT '状态: ON_SALE, OFF_SALE',"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 19,
+              "newLine": 20,
+              "text": "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 20,
+              "newLine": 21,
+              "text": "  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        },
+        {
+          "id": 18,
+          "file": "sql/init.sql",
+          "header": "@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS `t_order` (",
+          "section": "CREATE TABLE IF NOT EXISTS `t_order` (",
+          "symbol": "",
+          "oldStart": 75,
+          "oldCount": 7,
+          "newStart": 76,
+          "newCount": 8,
+          "additions": 2,
+          "deletions": 1,
+          "lines": [
+            {
+              "type": "ctx",
+              "oldLine": 75,
+              "newLine": 76,
+              "text": "  UNIQUE KEY `uk_order_no` (`order_no`),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 76,
+              "newLine": 77,
+              "text": "  UNIQUE KEY `uk_user_idempotency` (`user_id`, `idempotency_key`),"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 77,
+              "newLine": 78,
+              "text": "  KEY `idx_order_user_status` (`user_id`, `status`, `created_at`),"
+            },
+            {
+              "type": "del",
+              "oldLine": 78,
+              "newLine": null,
+              "text": "  KEY `idx_order_status_expires` (`status`, `expires_at`)"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 79,
+              "text": "  KEY `idx_order_status_expires` (`status`, `expires_at`),"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 80,
+              "text": "  KEY `idx_order_user_sku_status` (`user_id`, `sku`, `status`)"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 79,
+              "newLine": 81,
+              "text": ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';"
+            },
+            {
+              "type": "ctx",
+              "oldLine": 80,
+              "newLine": 82,
+              "text": ""
+            },
+            {
+              "type": "ctx",
+              "oldLine": 81,
+              "newLine": 83,
+              "text": "CREATE TABLE IF NOT EXISTS `t_order_event_log` ("
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "order-service/src/main/java/com/company/orderhub/dto/UpdateProductStatusRequest.java",
+      "oldPath": null,
+      "status": "ADDED",
+      "additions": 10,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "package com.company.orderhub.dto;",
+        "",
+        "import jakarta.validation.constraints.NotBlank;",
+        "import lombok.Data;",
+        "",
+        "@Data",
+        "public class UpdateProductStatusRequest {",
+        "    @NotBlank(message = \"商品状态不能为空\")",
+        "    private String status;",
+        "}"
+      ],
+      "hunks": [
+        {
+          "id": 19,
+          "file": "order-service/src/main/java/com/company/orderhub/dto/UpdateProductStatusRequest.java",
+          "header": "@@ -0,0 +1,10 @@ (new file)",
+          "section": "(new file)",
+          "symbol": "",
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 10,
+          "additions": 10,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 1,
+              "text": "package com.company.orderhub.dto;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 2,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 3,
+              "text": "import jakarta.validation.constraints.NotBlank;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 4,
+              "text": "import lombok.Data;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 5,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 6,
+              "text": "@Data"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 7,
+              "text": "public class UpdateProductStatusRequest {"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 8,
+              "text": "    @NotBlank(message = \"商品状态不能为空\")"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 9,
+              "text": "    private String status;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 10,
+              "text": "}"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    },
+    {
+      "path": "sql/migration_20261213_product_purchase_limit.sql",
+      "oldPath": null,
+      "status": "ADDED",
+      "additions": 11,
+      "deletions": 0,
+      "methods": [],
+      "newLines": [
+        "-- 存量库一次性迁移脚本：商品单用户累计限购 + 订单用户SKU限购索引",
+        "-- 执行示例: mysql -u root -p < sql/migration_20261213_product_purchase_limit.sql",
+        "",
+        "USE `order_hub`;",
+        "",
+        "ALTER TABLE `t_product`",
+        "  ADD COLUMN `per_user_limit` INT NOT NULL DEFAULT 0",
+        "    COMMENT '单用户累计限购件数，0 表示不限购' AFTER `safety_stock`;",
+        "",
+        "ALTER TABLE `t_order`",
+        "  ADD KEY `idx_order_user_sku_status` (`user_id`, `sku`, `status`);"
+      ],
+      "hunks": [
+        {
+          "id": 20,
+          "file": "sql/migration_20261213_product_purchase_limit.sql",
+          "header": "@@ -0,0 +1,11 @@ (new file)",
+          "section": "(new file)",
+          "symbol": "",
+          "oldStart": 0,
+          "oldCount": 0,
+          "newStart": 1,
+          "newCount": 11,
+          "additions": 11,
+          "deletions": 0,
+          "lines": [
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 1,
+              "text": "-- 存量库一次性迁移脚本：商品单用户累计限购 + 订单用户SKU限购索引"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 2,
+              "text": "-- 执行示例: mysql -u root -p < sql/migration_20261213_product_purchase_limit.sql"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 3,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 4,
+              "text": "USE `order_hub`;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 5,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 6,
+              "text": "ALTER TABLE `t_product`"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 7,
+              "text": "  ADD COLUMN `per_user_limit` INT NOT NULL DEFAULT 0"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 8,
+              "text": "    COMMENT '单用户累计限购件数，0 表示不限购' AFTER `safety_stock`;"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 9,
+              "text": ""
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 10,
+              "text": "ALTER TABLE `t_order`"
+            },
+            {
+              "type": "add",
+              "oldLine": null,
+              "newLine": 11,
+              "text": "  ADD KEY `idx_order_user_sku_status` (`user_id`, `sku`, `status`);"
+            }
+          ],
+          "isBoilerplate": false,
+          "changedSincePrev": false
+        }
+      ]
+    }
+  ],
+  "precheck": {
+    "sizing": {
+      "totalFiles": 13,
+      "prodFiles": 13,
+      "testFiles": 0,
+      "effectiveHunks": 19,
+      "changedLines": 108,
+      "touchedModules": [
+        "order-common",
+        "order-service"
+      ],
+      "serviceModules": [
+        "order-service"
+      ],
+      "reviewRoute": "SPLIT",
+      "recommendedAuditScope": "SPLIT",
+      "recommendedRoundScope": "SPLIT",
+      "splitReasons": [
+        "prodFiles=13 > 6"
+      ],
+      "deltaHunksCount": null
+    },
+    "ruleFiles": [
+      {
+        "path": "CONSTITUTION.md",
+        "scope": "root",
+        "priority": 1
+      },
+      {
+        "path": "AGENTS.md",
+        "scope": "root",
+        "priority": 2
+      },
+      {
+        "path": "RULE.md",
+        "scope": "root",
+        "priority": 3
+      }
+    ],
+    "customRegexRulesCount": 0,
+    "customRegexWarnings": [],
+    "contractLock": {
+      "status": "OK",
+      "lockFile": "docs/specs/changes/20261213-product-purchase-limit-shelf/ai/contract-lock.json",
+      "lockedFiles": [
+        "docs/specs/changes/20261213-product-purchase-limit-shelf/design.md",
+        "docs/specs/changes/20261213-product-purchase-limit-shelf/ai/spec.md"
+      ],
+      "violations": []
+    },
+    "surefire": {
+      "found": true,
+      "total": 59,
+      "passed": 59,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "totalTimeSec": 7.19,
+      "latestMtime": 1797172810.5587254,
+      "reportTime": "2026-12-13 22:40:10",
+      "suites": [
+        {
+          "suite": "ExpiredOrderCloserTest",
+          "fullName": "com.company.orderhub.service.ExpiredOrderCloserTest",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "timeSec": 1.232
+        },
+        {
+          "suite": "OrderServiceTest",
+          "fullName": "com.company.orderhub.service.OrderServiceTest",
+          "tests": 38,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "timeSec": 4.582
+        },
+        {
+          "suite": "ProductServiceTest",
+          "fullName": "com.company.orderhub.service.ProductServiceTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "timeSec": 0.051
+        },
+        {
+          "suite": "PricingRiskServiceTest",
+          "fullName": "com.company.pricing.service.PricingRiskServiceTest",
+          "tests": 16,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "timeSec": 1.32
+        }
+      ],
+      "status": "FRESH_PASS",
+      "staleFiles": [],
+      "staleCount": 0
+    },
+    "pomModified": [],
+    "redlineHits": [],
+    "shortcuts": [],
+    "testDeletions": [],
+    "acTestCoverage": [],
+    "fixTestCoverage": [],
+    "deltaHunkIds": []
+  }
+}

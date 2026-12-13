@@ -942,6 +942,388 @@ class OrderServiceTest {
         verify(orderMapper, never()).selectExpiredPendingOrders(any(), anyInt());
     }
 
+    @Test
+    @DisplayName("AC-3: 商品下架后新下单抛 PRODUCT_OFF_SALE 且零限购查询、零 RPC、零写库与零发 MQ")
+    void createOrder_whenProductOffSale_throwsProductOffSaleWithoutLimitQueryRpcOrWrites() {
+        Product offSale = product("SKU-1001", 49900L, 50, "OFF_SALE");
+        offSale.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(offSale);
+
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-off-new", createRequest("SKU-1001", 1, "SAVE20")))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品已下架: SKU-1001")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PRODUCT_OFF_SALE);
+
+        verify(orderMapper, never()).sumUserValidSkuQuantity(anyString(), anyString(), any());
+        verify(orderMapper, never()).sumRecentValidOrderAmountCents(anyString(), any(), any());
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-3: 商品下架后预览抛 PRODUCT_OFF_SALE 且零限购查询与零 RPC")
+    void previewOrder_whenProductOffSaleWithPurchaseLimit_throwsProductOffSaleBeforeLimitCheckAndRpc() {
+        Product offSale = product("SKU-1001", 49900L, 50, "OFF_SALE");
+        offSale.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(offSale);
+
+        assertThatThrownBy(() -> orderService.previewOrder("buyer-1", createRequest("SKU-1001", 1, null)))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品已下架: SKU-1001")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PRODUCT_OFF_SALE);
+
+        verify(orderMapper, never()).sumUserValidSkuQuantity(anyString(), anyString(), any());
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+    }
+
+    @Test
+    @DisplayName("AC-3: 商品下架后同幂等键重试直接返回原单且不查商品或调用下游 RPC")
+    void createOrder_whenIdempotentHitAfterProductOffSale_returnsExistingOrderWithoutCheckingProduct() {
+        Order existing = pendingOrder();
+        existing.setIdempotencyKey("idem-before-offsale");
+        when(orderMapper.selectByUserAndIdempotencyKey("buyer-1", "idem-before-offsale")).thenReturn(existing);
+
+        Order result = orderService.createOrder("buyer-1", "  idem-before-offsale  ", createRequest("SKU-1001", 1, null));
+
+        assertThat(result).isSameAs(existing);
+        verify(productMapper, never()).selectOne(any());
+        verify(orderMapper, never()).sumUserValidSkuQuantity(anyString(), anyString(), any());
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+        verify(orderMapper, never()).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-3: 商品下架后存量订单的支付、取消补库与退款均不受商品状态影响")
+    void existingOrders_whenProductOffSale_payCancelAndRefundProceedWithoutCheckingProductStatus() {
+        // 1. 存量待支付单支付
+        Order pendingForPay = pendingOrder();
+        pendingForPay.setExpiresAt(LocalDateTime.now().plusMinutes(15));
+        Order paidSnapshot = pendingOrder();
+        paidSnapshot.setStatus("PAID");
+        when(orderMapper.selectOne(any())).thenReturn(pendingForPay, paidSnapshot);
+        when(orderMapper.updateStatusToPaidIfNotExpired(eq("ORD-PENDING-001"), any(LocalDateTime.class))).thenReturn(1);
+
+        Order paid = orderService.payOrder("buyer-1", "ORD-PENDING-001");
+        assertThat(paid.getStatus()).isEqualTo("PAID");
+
+        // 2. 存量待支付单取消（正常回补库存与退券）
+        Order pendingForCancel = pendingOrder();
+        pendingForCancel.setOrderNo("ORD-PENDING-002");
+        pendingForCancel.setQuantity(2);
+        pendingForCancel.setCouponCode("SAVE20");
+        Order cancelledSnapshot = pendingOrder();
+        cancelledSnapshot.setOrderNo("ORD-PENDING-002");
+        cancelledSnapshot.setStatus("CANCELLED");
+        when(orderMapper.selectOne(any())).thenReturn(pendingForCancel, cancelledSnapshot);
+        when(orderMapper.updateStatusIfMatch("ORD-PENDING-002", "PENDING_PAYMENT", "CANCELLED")).thenReturn(1);
+
+        Order cancelled = orderService.cancelOrder("buyer-1", "ORD-PENDING-002");
+        assertThat(cancelled.getStatus()).isEqualTo("CANCELLED");
+        verify(productMapper).restoreStock("SKU-1001", 2);
+        verify(pricingRiskRpcGateway).releaseCouponSafely("SAVE20", "ORD-PENDING-002");
+
+        // 3. 存量已支付单退款
+        Order refundedSnapshot = paidOrder();
+        refundedSnapshot.setStatus("REFUNDED");
+        when(orderMapper.selectOne(any())).thenReturn(paidOrder(), refundedSnapshot);
+        when(orderMapper.updateStatusIfMatch("ORD-PAID-001", "PAID", "REFUNDED")).thenReturn(1);
+
+        Order refunded = orderService.refundOrder("buyer-1", "ORD-PAID-001", refundRequest("退货", 47900L));
+        assertThat(refunded.getStatus()).isEqualTo("REFUNDED");
+
+        verify(productMapper, never()).selectOne(any());
+        verify(productMapper, never()).selectStatusCurrentRead(anyString());
+    }
+
+    @Test
+    @DisplayName("AC-4: 下单累计购买恰好等于限购上限(1+2=3)时放行并先于 RPC 执行限购校验")
+    void createOrder_whenPurchasedPlusQuantityEqualsPerUserLimit_allowsOrderAndChecksBeforeRpc() {
+        Product limited = product("SKU-1001", 49900L, 50, "ON_SALE");
+        limited.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(limited);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(1L);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(99800L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(99800L)
+                        .build());
+        when(productMapper.deductStockAboveSafety("SKU-1001", 2)).thenReturn(1);
+        Order persisted = pendingOrder();
+        persisted.setQuantity(2);
+        when(orderMapper.selectOne(any())).thenReturn(persisted);
+
+        Order created = orderService.createOrder("buyer-1", "idem-lim-eq", createRequest("SKU-1001", 2, null));
+
+        assertThat(created.getQuantity()).isEqualTo(2);
+        InOrder inOrder = inOrder(orderMapper, pricingRiskRpcGateway, productMapper);
+        inOrder.verify(orderMapper).sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class));
+        inOrder.verify(pricingRiskRpcGateway).checkRisk(any());
+        inOrder.verify(pricingRiskRpcGateway).calculatePrice(any());
+        inOrder.verify(productMapper).deductStockAboveSafety("SKU-1001", 2);
+        inOrder.verify(orderMapper).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-4: 下单累计购买超过限购上限(1+3>3)时抛 PURCHASE_LIMIT_EXCEEDED 且零 RPC、零扣库存、零写库、零发 MQ")
+    void createOrder_whenPurchasedPlusQuantityExceedsPerUserLimit_throwsWithoutAnySideEffects() {
+        Product limited = product("SKU-1001", 49900L, 50, "ON_SALE");
+        limited.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(limited);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(1L);
+
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-lim-over",
+                createRequest("SKU-1001", 3, "SAVE20")))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品 SKU-1001 单用户累计限购 3 件，已有效购买 1 件，本次无法再购买 3 件")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PURCHASE_LIMIT_EXCEEDED);
+
+        verify(orderMapper, never()).sumRecentValidOrderAmountCents(anyString(), any(), any());
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+        verify(pricingRiskRpcGateway, never()).releaseCouponSafely(any(), any());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-4: 预览累计购买恰好等于限购上限(1+2=3)时放行并调用下游试算")
+    void previewOrder_whenPurchasedPlusQuantityEqualsPerUserLimit_allowsPreview() {
+        Product limited = product("SKU-1001", 49900L, 10, "ON_SALE");
+        limited.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(limited);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(1L);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(99800L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(99800L)
+                        .couponValid(true)
+                        .build());
+
+        OrderPreviewResponse resp = orderService.previewOrder("buyer-1", createRequest("SKU-1001", 2, null));
+
+        assertThat(resp.getQuantity()).isEqualTo(2);
+        assertThat(resp.getPayableAmountCents()).isEqualTo(99800L);
+        verify(pricingRiskRpcGateway).checkRisk(any());
+        verify(pricingRiskRpcGateway).calculatePrice(any());
+        verify(orderMapper, never()).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-4: 预览累计购买超限(1+3>3)时优先于库存与 RPC 抛 PURCHASE_LIMIT_EXCEEDED 且零副作用")
+    void previewOrder_whenPurchasedPlusQuantityExceedsPerUserLimit_throwsBeforeStockCheckAndRpc() {
+        Product limitedLowStock = product("SKU-1001", 49900L, 1, "ON_SALE");
+        limitedLowStock.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(limitedLowStock);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(1L);
+
+        assertThatThrownBy(() -> orderService.previewOrder("buyer-1", createRequest("SKU-1001", 3, "SAVE20")))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品 SKU-1001 单用户累计限购 3 件，已有效购买 1 件，本次无法再购买 3 件")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PURCHASE_LIMIT_EXCEEDED);
+
+        verify(orderMapper, never()).sumRecentValidOrderAmountCents(anyString(), any(), any());
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(pricingRiskRpcGateway, never()).calculatePrice(any());
+        verify(orderMapper, never()).insert(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("AC-4: 聚合返回 null 或超过 Integer.MAX_VALUE 时按 long 差值准确判限购不发生整型溢出")
+    void createOrder_whenPurchasedIsNullOrExceedsIntMax_handlesWithoutOverflow() {
+        Product limited = product("SKU-1001", 49900L, 50, "ON_SALE");
+        limited.setPerUserLimit(2);
+        when(productMapper.selectOne(any())).thenReturn(limited);
+
+        // 1. 聚合返回 null 视作已购 0 件
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(null);
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-null-sum", createRequest("SKU-1001", 3, null)))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品 SKU-1001 单用户累计限购 2 件，已有效购买 0 件，本次无法再购买 3 件")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PURCHASE_LIMIT_EXCEEDED);
+
+        // 2. 历史已购超过 Integer.MAX_VALUE 时使用 long 计算 remaining 不会溢出绕回正数
+        long hugePurchased = (long) Integer.MAX_VALUE + 10L;
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(hugePurchased);
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-overflow", createRequest("SKU-1001", 1, null)))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品 SKU-1001 单用户累计限购 2 件，已有效购买 " + hugePurchased + " 件，本次无法再购买 1 件")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PURCHASE_LIMIT_EXCEEDED);
+
+        verify(pricingRiskRpcGateway, never()).checkRisk(any());
+        verify(productMapper, never()).deductStockAboveSafety(anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("AC-5: 限购聚合按 (userId, trimmedSku, now) 精确传参，不同用户、不同 SKU 与释放额度后互不干扰")
+    void previewOrder_whenDifferentUserOrSkuOrQuotaReleased_queriesIndependentlyWithCurrentTime() {
+        Product sku1 = product("SKU-1001", 49900L, 50, "ON_SALE");
+        sku1.setPerUserLimit(3);
+        Product sku2 = product("SKU-2002", 19900L, 50, "ON_SALE");
+        sku2.setPerUserLimit(3);
+        when(productMapper.selectOne(any())).thenReturn(sku1, sku1, sku2, sku1);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(3L, 1L);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-2"), eq("SKU-1001"), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(orderMapper.sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-2002"), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(49900L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(49900L)
+                        .couponValid(true)
+                        .build());
+
+        // buyer-1 买满 SKU-1001 被拒
+        assertThatThrownBy(() -> orderService.previewOrder("buyer-1", createRequest("  SKU-1001  ", 1, null)))
+                .isInstanceOf(BizException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PURCHASE_LIMIT_EXCEEDED);
+
+        // buyer-2 买 SKU-1001 不受影响
+        orderService.previewOrder("buyer-2", createRequest("SKU-1001", 2, null));
+        // buyer-1 买 SKU-2002 不受影响
+        orderService.previewOrder("buyer-1", createRequest("SKU-2002", 2, null));
+        // buyer-1 取消/超时/退款释放额度后（有效已购降至 1），可再买 2 件
+        orderService.previewOrder("buyer-1", createRequest("SKU-1001", 2, null));
+
+        ArgumentCaptor<LocalDateTime> nowCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(orderMapper, times(2)).sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-1001"), nowCaptor.capture());
+        assertThat(nowCaptor.getAllValues())
+                .allSatisfy(ts -> assertThat(ts).isCloseTo(LocalDateTime.now(), within(60, ChronoUnit.SECONDS)));
+        verify(orderMapper).sumUserValidSkuQuantity(eq("buyer-2"), eq("SKU-1001"), any(LocalDateTime.class));
+        verify(orderMapper).sumUserValidSkuQuantity(eq("buyer-1"), eq("SKU-2002"), any(LocalDateTime.class));
+    }
+
+    @Test
+    @DisplayName("AC-6: 商品 perUserLimit 为 null 或 0 时下单与预览均跳过历史购买聚合查询")
+    void createOrderAndPreviewOrder_whenPerUserLimitNullOrZero_skipsPurchaseLimitAggregateQuery() {
+        Product nullLimit = product("SKU-NULL", 49900L, 50, "ON_SALE");
+        nullLimit.setPerUserLimit(null);
+        Product zeroLimit = product("SKU-ZERO", 49900L, 50, "ON_SALE");
+        zeroLimit.setPerUserLimit(0);
+        when(productMapper.selectOne(any())).thenReturn(nullLimit, zeroLimit, nullLimit, zeroLimit);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(49900L)
+                        .discountAmountCents(0L)
+                        .payableAmountCents(49900L)
+                        .couponValid(true)
+                        .build());
+        when(productMapper.deductStockAboveSafety(anyString(), eq(1))).thenReturn(1);
+        when(orderMapper.selectOne(any())).thenReturn(pendingOrder());
+
+        orderService.createOrder("buyer-1", "idem-unlim-1", createRequest("SKU-NULL", 1, null));
+        orderService.createOrder("buyer-1", "idem-unlim-2", createRequest("SKU-ZERO", 1, null));
+        orderService.previewOrder("buyer-1", createRequest("SKU-NULL", 1, null));
+        orderService.previewOrder("buyer-1", createRequest("SKU-ZERO", 1, null));
+
+        verify(orderMapper, never()).sumUserValidSkuQuantity(anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("AC-7: 扣库存返回 0 且当前读商品已下架时，先按同订单号退券再精准抛 PRODUCT_OFF_SALE 且不插单")
+    void createOrder_whenDeductZeroAndCurrentStatusOffSale_releasesCouponThenThrowsProductOffSale() {
+        Product product = product("SKU-1003", 29900L, 10, "ON_SALE");
+        when(productMapper.selectOne(any())).thenReturn(product);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(59800L)
+                        .discountAmountCents(2000L)
+                        .payableAmountCents(57800L)
+                        .appliedCouponCode("SAVE20")
+                        .build());
+        when(productMapper.deductStockAboveSafety("SKU-1003", 2)).thenReturn(0);
+        when(productMapper.selectStatusCurrentRead("SKU-1003")).thenReturn("OFF_SALE");
+
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-race-off",
+                createRequest("SKU-1003", 2, "SAVE20")))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品已下架: SKU-1003")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PRODUCT_OFF_SALE);
+
+        ArgumentCaptor<PricingCalculateRequest> pricingCaptor = ArgumentCaptor.forClass(PricingCalculateRequest.class);
+        ArgumentCaptor<String> releasedOrderNoCaptor = ArgumentCaptor.forClass(String.class);
+        InOrder inOrder = inOrder(pricingRiskRpcGateway, productMapper);
+        inOrder.verify(pricingRiskRpcGateway).calculatePrice(pricingCaptor.capture());
+        inOrder.verify(productMapper).deductStockAboveSafety("SKU-1003", 2);
+        inOrder.verify(pricingRiskRpcGateway).releaseCouponSafely(eq("SAVE20"), releasedOrderNoCaptor.capture());
+        inOrder.verify(productMapper).selectStatusCurrentRead("SKU-1003");
+        assertThat(releasedOrderNoCaptor.getValue())
+                .isEqualTo(pricingCaptor.getValue().getOrderNo())
+                .matches("ORD-\\d{14}-[0-9A-Z]{6}");
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    @DisplayName("AC-7: 扣库存返回 0 且当前读商品仍在售(ON_SALE)时，退券后精准抛 INSUFFICIENT_STOCK 且不插单")
+    void createOrder_whenDeductZeroAndCurrentStatusOnSale_releasesCouponThenThrowsInsufficientStock() {
+        Product product = product("SKU-1003", 29900L, 10, "ON_SALE");
+        when(productMapper.selectOne(any())).thenReturn(product);
+        when(pricingRiskRpcGateway.checkRisk(any())).thenReturn(
+                RiskCheckResponse.builder().allowed(true).decisionCode("PASS").build());
+        when(pricingRiskRpcGateway.calculatePrice(any())).thenReturn(
+                PricingCalculateResponse.builder()
+                        .originalAmountCents(59800L)
+                        .discountAmountCents(2000L)
+                        .payableAmountCents(57800L)
+                        .appliedCouponCode("SAVE20")
+                        .build());
+        when(productMapper.deductStockAboveSafety("SKU-1003", 2)).thenReturn(0);
+        when(productMapper.selectStatusCurrentRead("SKU-1003")).thenReturn("ON_SALE");
+
+        assertThatThrownBy(() -> orderService.createOrder("buyer-1", "idem-race-stock",
+                createRequest("SKU-1003", 2, "SAVE20")))
+                .isInstanceOf(BizException.class)
+                .hasMessage("商品库存不足: SKU-1003")
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INSUFFICIENT_STOCK);
+
+        ArgumentCaptor<PricingCalculateRequest> pricingCaptor = ArgumentCaptor.forClass(PricingCalculateRequest.class);
+        ArgumentCaptor<String> releasedOrderNoCaptor = ArgumentCaptor.forClass(String.class);
+        InOrder inOrder = inOrder(pricingRiskRpcGateway, productMapper);
+        inOrder.verify(pricingRiskRpcGateway).calculatePrice(pricingCaptor.capture());
+        inOrder.verify(productMapper).deductStockAboveSafety("SKU-1003", 2);
+        inOrder.verify(pricingRiskRpcGateway).releaseCouponSafely(eq("SAVE20"), releasedOrderNoCaptor.capture());
+        inOrder.verify(productMapper).selectStatusCurrentRead("SKU-1003");
+        assertThat(releasedOrderNoCaptor.getValue()).isEqualTo(pricingCaptor.getValue().getOrderNo());
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(orderEventProducer, never()).publish(any(), any());
+    }
+
     private static Order expiredOrder(String orderNo, String couponCode) {
         Order order = new Order();
         order.setOrderNo(orderNo);

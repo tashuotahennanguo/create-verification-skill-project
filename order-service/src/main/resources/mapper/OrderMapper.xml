@@ -24,6 +24,17 @@
           )
     </select>
 
+    <select id="sumUserValidSkuQuantity" resultType="java.lang.Long">
+        SELECT COALESCE(SUM(quantity), 0)
+        FROM t_order
+        WHERE user_id = #{userId}
+          AND sku = #{sku}
+          AND (
+            status = 'PAID'
+            OR (status = 'PENDING_PAYMENT' AND (expires_at IS NULL OR expires_at &gt; #{now}))
+          )
+    </select>
+
     <update id="updateStatusIfMatch">
         UPDATE t_order
         SET status = #{targetStatus}

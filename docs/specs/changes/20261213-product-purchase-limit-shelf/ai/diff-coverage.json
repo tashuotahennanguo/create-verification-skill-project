@@ -1,0 +1,90 @@
+{
+  "summary": {
+    "filesEvaluated": 3,
+    "skippedBoilerplateCount": 6,
+    "missingJacocoFilesCount": 0,
+    "executableChangedLines": 25,
+    "coveredChangedLines": 25,
+    "lineCoveragePct": 100.0,
+    "changedBranches": 22,
+    "coveredChangedBranches": 22,
+    "branchCoveragePct": 100.0
+  },
+  "files": [
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/controller/ProductController.java",
+      "status": "OK",
+      "changedLinesCount": 7,
+      "executableLines": 1,
+      "coveredLines": 1,
+      "lineCoveragePct": 100.0,
+      "totalBranches": 0,
+      "coveredBranches": 0,
+      "branchCoveragePct": null,
+      "uncoveredLines": [],
+      "partialBranches": []
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/service/OrderService.java",
+      "status": "OK",
+      "changedLinesCount": 22,
+      "executableLines": 15,
+      "coveredLines": 15,
+      "lineCoveragePct": 100.0,
+      "totalBranches": 12,
+      "coveredBranches": 12,
+      "branchCoveragePct": 100.0,
+      "uncoveredLines": [],
+      "partialBranches": []
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/service/ProductService.java",
+      "status": "OK",
+      "changedLinesCount": 16,
+      "executableLines": 9,
+      "coveredLines": 9,
+      "lineCoveragePct": 100.0,
+      "totalBranches": 10,
+      "coveredBranches": 10,
+      "branchCoveragePct": 100.0,
+      "uncoveredLines": [],
+      "partialBranches": []
+    }
+  ],
+  "skippedBoilerplate": [
+    {
+      "file": "order-common/src/main/java/com/company/common/api/ErrorCode.java",
+      "reason": "壳类后缀 `ErrorCode.java`"
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/dto/CreateProductRequest.java",
+      "reason": "目录 `dto/`"
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/dto/UpdateProductStatusRequest.java",
+      "reason": "目录 `dto/`"
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/entity/Product.java",
+      "reason": "目录 `entity/`"
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/OrderMapper.java",
+      "reason": "壳类后缀 `Mapper.java`"
+    },
+    {
+      "file": "order-service/src/main/java/com/company/orderhub/mapper/ProductMapper.java",
+      "reason": "壳类后缀 `Mapper.java`"
+    }
+  ],
+  "missingJacocoFiles": [],
+  "gate": {
+    "status": "PASS",
+    "minLineCovPct": 80.0,
+    "minBranchCovPct": 0.0,
+    "jacocoReports": [
+      "order-service/target/site/jacoco/jacoco.xml"
+    ],
+    "baseRef": "HEAD"
+  }
+}

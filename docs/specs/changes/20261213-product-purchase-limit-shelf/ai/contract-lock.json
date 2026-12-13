@@ -1,0 +1,8 @@
+{
+  "baseCommit": "f756f7bf1fb8d337a0c371a38bc49ff907a9779e",
+  "lockedAt": "2026-12-13 22:14:42",
+  "files": {
+    "docs/specs/changes/20261213-product-purchase-limit-shelf/design.md": "5d74ed5832cfbeb0e1e8a0e864f3bf858a7556a429aae1456ae4bc63ea9b572c",
+    "docs/specs/changes/20261213-product-purchase-limit-shelf/ai/spec.md": "4aea94c05cf89465fb6bbce44f6d380c9328b679f756c4182cdf406ed292f92f"
+  }
+}

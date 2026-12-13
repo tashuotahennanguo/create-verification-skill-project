@@ -16,6 +16,10 @@ public interface OrderMapper extends BaseMapper<Order> {
                                         @Param("since") LocalDateTime since,
                                         @Param("now") LocalDateTime now);
 
+    Long sumUserValidSkuQuantity(@Param("userId") String userId,
+                                 @Param("sku") String sku,
+                                 @Param("now") LocalDateTime now);
+
     int updateStatusIfMatch(@Param("orderNo") String orderNo,
                             @Param("expectedStatus") String expectedStatus,
                             @Param("targetStatus") String targetStatus);
