@@ -1,0 +1,6 @@
+{
+  "name": "java-spec-suite",
+  "displayName": "Java Spec & Verification Suite",
+  "version": "1.0.0",
+  "description": "Java Spec-driven coding, independent code review, JaCoCo diff test generation, CR brief, and runtime verification skills and subagents migrated from OpenCode."
+}
